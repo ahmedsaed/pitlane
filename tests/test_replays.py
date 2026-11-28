@@ -776,6 +776,8 @@ async def test_continued_recording_is_appended_to_its_session(env):
     r = await app.replays.process_file(cont)
     assert r["outcome"] == "appended" and r["target"] == filed["target"]
     assert Path(filed["target"]).read_bytes() == a + b and not cont.exists()
+    app.replays.refresh_delay = 0
+    await app.replays.flush_refreshes()
     assert len(env.pms.calls_to("PUT", "/analyze")) == 1
     orphan = write_media(tmp / "dvr" / "Formula 1 - S2026E1782 - Singapore Grand Prix – Practice 3 (continued).ts")
     r = await app.replays.process_file(orphan)
@@ -844,3 +846,31 @@ async def test_split_recording_inside_the_slot_is_appended(env):
     os.utime(again, (later, later))
     r = await app.replays.process_file(again)
     assert r["outcome"] == "needs_review" and r["reason"] == "conflict"
+
+
+@needs_ffmpeg
+async def test_pieces_filed_together_append_in_turn_and_refresh_once(env):
+    """2026-11-28: three pieces of one episode were filed at the same moment; their appends
+    overlapped, and each asked Plex for a full analysis (nine scanners on one file)."""
+    from pitlane.xmltv import session_window
+
+    app = await env()
+    app.replays.refresh_delay = 3.0  # longer than one append takes
+    tmp = env.tmp
+    s = app.calendar.session("2026-17-RACE")
+    start, end = session_window(s, app.cfg)
+    first = make_ts(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 4)
+    filed = await app.replays.process_file(first)
+    app.state.execute("UPDATE library_items SET filed_at=? WHERE session_id=?", ((start + (end - start) / 2).isoformat(), s.id))
+    pieces = []
+    for n in (1, 2, 3):
+        p = make_ts(tmp / "dvr" / f"Formula 1 - S2026E1705 - Singapore Grand Prix – Race (copy {n}).ts", 3)
+        os.utime(p, (end.timestamp(), end.timestamp()))
+        pieces.append(p)
+    results = await asyncio.gather(*(app.replays.process_file(p) for p in pieces))
+    assert [r["outcome"] for r in results] == ["appended"] * 3
+    assert 12.5 < ts_duration(Path(filed["target"])) < 13.5  # 4 + 3 x 3 s, no piece lost or mixed
+    assert env.pms.calls_to("PUT", "/analyze") == []  # not yet: waits for more pieces
+    await app.replays.flush_refreshes()
+    assert len(env.pms.calls_to("PUT", "/analyze")) == 1
+

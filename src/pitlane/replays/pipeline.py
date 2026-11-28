@@ -30,6 +30,9 @@ if TYPE_CHECKING:
 
 RETENTION_EVERY = timedelta(hours=6)
 SPLIT_GRACE = timedelta(minutes=15)  # file times vs the guide slot, for split recordings
+# After appending to an episode, wait this long for more pieces, then ask Plex to re-read it
+# once: each request runs Plex's whole analysis (markers, loudness, ...) on the file.
+REFRESH_DELAY = timedelta(minutes=2)
 
 log = get_logger("replays")
 
@@ -71,6 +74,9 @@ class ReplayPipeline:
         self._download_sem: asyncio.Semaphore | None = None
         self.poster_retry_delays: tuple[float, ...] = POSTER_RETRY_DELAYS
         self.poster_tasks: set[asyncio.Task] = set()
+        self._append_locks: dict[str, asyncio.Lock] = {}  # one append per episode at a time
+        self._refreshes: dict[str, asyncio.Task] = {}  # rating key -> pending Plex refresh
+        self.refresh_delay = REFRESH_DELAY.total_seconds()
         self.reconfigure()
 
     # ------------------------------------------------------------------ config
@@ -120,9 +126,9 @@ class ReplayPipeline:
             ]
 
     async def stop(self) -> None:
-        for t in [*self._tasks, *self._jobs, *self.poster_tasks]:
+        for t in [*self._tasks, *self._jobs, *self.poster_tasks, *self._refreshes.values()]:
             t.cancel()
-        for t in [*self._tasks, *self._jobs, *self.poster_tasks]:
+        for t in [*self._tasks, *self._jobs, *self.poster_tasks, *self._refreshes.values()]:
             try:
                 await t
             except (asyncio.CancelledError, Exception):
@@ -322,24 +328,46 @@ class ReplayPipeline:
         return row
 
     async def _append_to(self, row: dict[str, Any], path: Path, m: Match, what: str) -> dict[str, Any]:
-        """Append ``path`` to the library item ``row`` (same broadcast, later piece)."""
+        """Append ``path`` to the library item ``row`` (same broadcast, later piece). Pieces of
+        one episode can be filed at the same moment (2026-11-28: three at 19:10); they take turns."""
         target = Path(row["path"])
-        joined = await _join_ts(target, path)
-        if joined is not None:
-            os.replace(joined, target)
-        else:  # keep the footage even if the result's timestamps jump
-            log.warning("could not remux the joined episode; appended as is", extra={"file": path.name, "target": target.name})
-            await asyncio.to_thread(_append_file, path, target)
-        path.unlink()
-        new_sha = await sha256_async(target)
+        async with self._append_locks.setdefault(str(target), asyncio.Lock()):
+            joined = await _join_ts(target, path)
+            if joined is not None:
+                os.replace(joined, target)
+            else:  # keep the footage even if the result's timestamps jump
+                log.warning("could not remux the joined episode; appended as is", extra={"file": path.name, "target": target.name})
+                await asyncio.to_thread(_append_file, path, target)
+            path.unlink()
+            new_sha = await sha256_async(target)
         self.app.state.execute("UPDATE library_items SET sha256=? WHERE path=?", (new_sha, row["path"]))
         log.info(what, extra={"file": path.name, "target": str(target), "episode": m.episode_no})
         if self.plex and row["plex_rating_key"]:
-            try:
-                await self.plex.analyze(row["plex_rating_key"])  # new duration
-            except Exception as e:
-                log.warning("could not refresh the episode in Plex", extra={"file": target.name, "error": str(e)})
+            self._refresh_later(row["plex_rating_key"], target.name)
         return {"outcome": "appended", "target": str(target), "step": m.step, "episode_no": m.episode_no}
+
+    def _refresh_later(self, rating_key: str, name: str) -> None:
+        """Ask Plex to re-read the episode once, ``refresh_delay`` after its last append."""
+        old = self._refreshes.get(rating_key)
+        if old is not None:
+            old.cancel()
+
+        async def refresh() -> None:
+            await asyncio.sleep(self.refresh_delay)
+            try:
+                await self.plex.analyze(rating_key)  # new duration
+            except Exception as e:
+                log.warning("could not refresh the episode in Plex", extra={"file": name, "error": str(e)})
+            finally:
+                if self._refreshes.get(rating_key) is task:
+                    del self._refreshes[rating_key]
+
+        task = asyncio.get_running_loop().create_task(refresh())
+        self._refreshes[rating_key] = task
+
+    async def flush_refreshes(self) -> None:
+        """Wait for pending Plex refreshes (tests)."""
+        await asyncio.gather(*list(self._refreshes.values()), return_exceptions=True)
 
     async def _to_review(self, path: Path, reason: str, candidates: list[str], sha: str | None) -> Path:
         self.review_dir.mkdir(parents=True, exist_ok=True)
