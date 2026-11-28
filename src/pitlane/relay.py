@@ -697,17 +697,15 @@ class RelayResponse:
     def __init__(
         self, session: StreamSession, pool: TunerPool, on_done: Callable[[], Awaitable[None]] | None = None,
         square_sd: bool = False,
-        keep_formats: bool = False,
-        locks: Any = None,
-        gpu: str | None = None,
+        restart_on_format_change: bool = False,
+        formats: Any = None,
     ):
         self.session = session
         self.pool = pool
         self.on_done = on_done
         self.square_sd = square_sd  # LIVE-13: re-encode squeezed SD to square pixels
-        self.keep_formats = keep_formats  # LIVE-14: keep a recording's formats across provider changes
-        self.locks = locks
-        self.gpu = gpu
+        self.restart_on_format_change = restart_on_format_change  # LIVE-14: end the stream on a codec change
+        self.formats = formats  # convert.ChannelFormats shared by all streams
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
         s = self.session
@@ -774,12 +772,13 @@ class RelayResponse:
         )
         body = _prepend(first, s.chunks())
         # The play channel prepares its own video (vod/play.py); local files are what the operator chose.
-        if (self.square_sd or self.keep_formats) and not any(src.kind in ("vod", "file") for src in s.sources):
+        if (self.square_sd or self.restart_on_format_change) and not any(src.kind in ("vod", "file") for src in s.sources):
             from .convert import LiveConverter
 
             conv = LiveConverter(
-                s.channel.id, s.tracker, locks=self.locks, gpu=self.gpu, square_sd=self.square_sd, keep_formats=self.keep_formats
-            )
+                s.channel.id, s.tracker, memory=self.formats, square_sd=self.square_sd,
+                restart_on_change=self.restart_on_format_change, source_marker=lambda: s._source_since,
+            )  # fmt: skip
             body = conv.run(body)
         async for chunk in body:
             await send({"type": "http.response.body", "body": chunk, "more_body": True})

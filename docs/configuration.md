@@ -21,8 +21,7 @@ tuners:
   stall_timeout: 8s                # IPTV panels that send live video in bursts need more (e.g. 30s); see docs/tuner.md
   reconnect_attempts: 2            # when every source failed mid-stream: retries of the last playing one (1 s apart)
   square_sd: true                  # re-encode SD flagged as anamorphic (720x576 shown at 16:9) to square pixels; HD is never touched
-  keep_formats: true               # convert back when the provider changes codecs mid-recording (LIVE-14)
-  gpu: auto                        # VAAPI render node for those conversions: auto | off | /dev/dri/renderD128
+  restart_on_format_change: true   # end the stream on a codec change so Plex starts a new part (LIVE-14)
   device_name: Pitlane
 
 health:

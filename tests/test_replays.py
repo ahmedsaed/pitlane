@@ -874,3 +874,59 @@ async def test_pieces_filed_together_append_in_turn_and_refresh_once(env):
     await app.replays.flush_refreshes()
     assert len(env.pms.calls_to("PUT", "/analyze")) == 1
 
+
+
+def make_ts_codec(path: Path, seconds: int, vcodec: str, acodec: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=size=320x180:rate=25:duration={seconds}",
+         "-f", "lavfi", "-i", f"sine=duration={seconds}", "-c:v", vcodec, *(["-preset", "ultrafast"] if vcodec == "libx264" else []),
+         "-g", "50", "-c:a", acodec, "-f", "mpegts", str(path)],
+        check=True,
+    )  # fmt: skip
+    return path
+
+
+def codecs_of(path: Path) -> set[str]:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
+        capture_output=True, check=True, text=True,
+    )  # fmt: skip
+    return {line.strip().rstrip(",") for line in out.stdout.splitlines() if line.strip()}
+
+
+@needs_ffmpeg
+async def test_split_supplementary_programme_is_appended(env):
+    """2026-11-28: a restart split a post-qualifying show; its second part went to review."""
+    app = await env()
+    tmp = env.tmp
+    first = make_ts(tmp / "dvr" / "Formula 1 - S2026E1712 - Singapore Grand Prix – Post-Race Analysis.ts", 4)
+    filed = await app.replays.process_file(first)
+    assert filed["outcome"] == "filed"
+    second = make_ts(tmp / "dvr" / "Formula 1 - S2026E1712 - Singapore Grand Prix – Post-Race Analysis.ts", 3)
+    r = await app.replays.process_file(second)
+    assert r["outcome"] == "appended" and r["target"] == filed["target"]
+    assert 6.5 < ts_duration(Path(filed["target"])) < 7.5
+
+
+@needs_ffmpeg
+async def test_part_in_other_codecs_is_converted_before_joining(env):
+    """LIVE-14: after a codec change Pitlane restarts the stream and Plex records a new part
+    in the new codecs. Joined as is, the file would mix codecs; the shorter part is converted."""
+    from pitlane.xmltv import session_window
+
+    app = await env()
+    tmp = env.tmp
+    s = app.calendar.session("2026-17-RACE")
+    start, end = session_window(s, app.cfg)
+    first = make_ts_codec(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 8, "libx264", "aac")
+    filed = await app.replays.process_file(first)
+    app.state.execute("UPDATE library_items SET filed_at=? WHERE session_id=?", ((start + (end - start) / 2).isoformat(), s.id))
+    second = make_ts_codec(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 4, "mpeg2video", "mp2")
+    os.utime(second, (end.timestamp(), end.timestamp()))
+    r = await app.replays.process_file(second)
+    assert r["outcome"] == "appended"
+    target = Path(filed["target"])
+    assert codecs_of(target) == {"h264", "aac"}  # one set of codecs, the longer part's
+    assert 11.5 < ts_duration(target) < 12.5
+    assert not list(target.parent.glob(".*converting*")) and not list(target.parent.glob(".*joining"))

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 RETENTION_EVERY = timedelta(hours=6)
 SPLIT_GRACE = timedelta(minutes=15)  # file times vs the guide slot, for split recordings
+SUPP_SPLIT_WINDOW = timedelta(hours=4)  # a supplementary programme's later part ends this soon after the first was filed
 # After appending to an episode, wait this long for more pieces, then ask Plex to re-read it
 # once: each request runs Plex's whole analysis (markers, loudness, ...) on the file.
 REFRESH_DELAY = timedelta(minutes=2)
@@ -310,9 +311,11 @@ class ReplayPipeline:
         mid-race) or its tuner stream drops, then records the rest of the guide slot as a
         new file under the same episode. Both pieces ending inside the session's slot
         means one airing; anything else (another day, another source) is a real conflict."""
-        s = m.session
-        if s is None or m.continues is not None:
+        if m.continues is not None:
             return None
+        s = m.session
+        if s is None:  # a supplementary programme (post-race show, ...): same episode, filed shortly before
+            return self._supp_split_of(m, path)
         row = self.app.state.one("SELECT * FROM library_items WHERE session_id=? ORDER BY filed_at DESC LIMIT 1", (s.id,))
         if row is None or Path(row["path"]).suffix.lower() != path.suffix.lower() or not Path(row["path"]).exists():
             return None
@@ -327,14 +330,47 @@ class ReplayPipeline:
             return None
         return row
 
+    def _supp_split_of(self, m: Match, path: Path) -> dict[str, Any] | None:
+        """Supplementary programmes have no session slot to check against: a part counts as
+        the same airing when it ended within ``SUPP_SPLIT_WINDOW`` after the episode was filed."""
+        if m.episode_no is None:
+            return None
+        row = self.app.state.one(
+            "SELECT * FROM library_items WHERE season=? AND episode_no=? ORDER BY filed_at DESC LIMIT 1",
+            (m.event.season, m.episode_no),
+        )
+        if row is None or Path(row["path"]).suffix.lower() != path.suffix.lower() or not Path(row["path"]).exists():
+            return None
+        filed = _parse_iso(row["filed_at"])
+        try:
+            ended = datetime.fromtimestamp(path.stat().st_mtime, UTC)
+        except OSError:
+            return None
+        if filed is None or not (filed - SPLIT_GRACE <= ended <= filed + SUPP_SPLIT_WINDOW):
+            return None
+        return row
+
     async def _append_to(self, row: dict[str, Any], path: Path, m: Match, what: str) -> dict[str, Any]:
         """Append ``path`` to the library item ``row`` (same broadcast, later piece). Pieces of
         one episode can be filed at the same moment (2026-11-28: three at 19:10); they take turns."""
         target = Path(row["path"])
         async with self._append_locks.setdefault(str(target), asyncio.Lock()):
-            joined = await _join_ts(target, path)
+            first, second, made = await _match_codecs(target, path)
+            if first is None or second is None:
+                for f in made:
+                    f.unlink(missing_ok=True)
+                dest = await self._to_review(path, "parts in different formats could not be matched", [str(target)], None)
+                return {"outcome": "needs_review", "reason": "formats differ", "path": str(dest)}
+            try:
+                joined = await _join_ts(first, second, out=target)
+            finally:
+                for f in made:
+                    f.unlink(missing_ok=True)
             if joined is not None:
                 os.replace(joined, target)
+            elif made:  # a converted part: a raw append would mix codecs again
+                dest = await self._to_review(path, "parts could not be joined", [str(target)], None)
+                return {"outcome": "needs_review", "reason": "join failed", "path": str(dest)}
             else:  # keep the footage even if the result's timestamps jump
                 log.warning("could not remux the joined episode; appended as is", extra={"file": path.name, "target": target.name})
                 await asyncio.to_thread(_append_file, path, target)
@@ -761,7 +797,7 @@ async def _duration(path: Path) -> float | None:
         return None
 
 
-async def _join_ts(first: Path, second: Path) -> Path | None:
+async def _join_ts(first: Path, second: Path, out: Path | None = None) -> Path | None:
     """``first`` + ``second`` as one MPEG-TS with continuous timestamps, in a hidden file
     next to ``first``; None if that fails. Each recording's timestamps start again near
     zero; byte-appending keeps them, and players then take the episode for as long as
@@ -772,7 +808,8 @@ async def _join_ts(first: Path, second: Path) -> Path | None:
     a, b = await _duration(first), await _duration(second)
     if a is None or b is None:
         return None
-    tmp = first.with_name(f".{first.name}.joining")
+    out = out or first
+    tmp = out.with_name(f".{out.name}.joining")
     proc = await asyncio.create_subprocess_exec(
         ffmpeg_binary(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", f"concat:{first}|{second}",
         "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-f", "mpegts", str(tmp),
@@ -786,6 +823,65 @@ async def _join_ts(first: Path, second: Path) -> Path | None:
         tmp.unlink(missing_ok=True)
         return None
     return tmp
+
+
+async def _codecs(path: Path) -> tuple[str | None, str | None, int | None]:
+    """(video codec, audio codec, audio channels) of ``path``."""
+    import json
+
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return None, None, None
+    proc = await asyncio.create_subprocess_exec(
+        exe, "-v", "error", "-show_entries", "stream=codec_type,codec_name,channels", "-of", "json", str(path),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+    )  # fmt: skip
+    out, _ = await proc.communicate()
+    try:
+        streams = json.loads(out or b"{}").get("streams") or []
+    except ValueError:
+        return None, None, None
+    v = next((x for x in streams if x.get("codec_type") == "video"), {})
+    a = next((x for x in streams if x.get("codec_type") == "audio"), {})
+    return v.get("codec_name"), a.get("codec_name"), a.get("channels")
+
+
+VIDEO_ENCODERS = {
+    "h264": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"],
+    "hevc": ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error"],
+}
+
+
+async def _match_codecs(target: Path, piece: Path) -> tuple[Path | None, Path | None, list[Path]]:
+    """LIVE-14: parts of one recording in different codecs (the provider changed format and
+    Pitlane restarted the stream) cannot be appended as they are: one file mixing HEVC and
+    H.264 is what players and Plex fail on. Convert the shorter part to the longer part's
+    codecs, on the CPU at low priority (no live deadline), so the two can be joined.
+    Returns (first, second, temporary files); (None, None, ...) when that fails."""
+    from ..relay import ffmpeg_binary
+
+    a, b = await _codecs(target), await _codecs(piece)
+    if (a[0], a[1]) == (b[0], b[1]) or None in (a[0], b[0]):
+        return target, piece, []
+    da, db = await _duration(target) or 0.0, await _duration(piece) or 0.0
+    src, want = (piece, a) if db <= da else (target, b)
+    if want[0] not in VIDEO_ENCODERS:
+        return None, None, []
+    tmp = src.with_name(f".{src.name}.converting.ts")
+    audio = ["-c:a", want[1], *(["-ac", str(want[2])] if want[2] else []), "-b:a", "384k"] if want[1] else ["-an"]
+    log.info("parts in different formats; converting the shorter one", extra={"file": src.name, "to": f"{want[0]}/{want[1]}", "seconds": round(min(da, db))})
+    proc = await asyncio.create_subprocess_exec(
+        "nice", "-n", "10", ffmpeg_binary(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(src),
+        "-map", "0:v:0", "-map", "0:a?", *VIDEO_ENCODERS[want[0]], "-force_key_frames", "expr:gte(t,n_forced*2)",
+        *audio, "-f", "mpegts", str(tmp),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+    )  # fmt: skip
+    _, err = await proc.communicate()
+    if proc.returncode != 0:
+        log.warning("converting a part failed", extra={"file": src.name, "error": err.decode(errors="replace")[-300:]})
+        tmp.unlink(missing_ok=True)
+        return None, None, [tmp]
+    return (target, tmp, [tmp]) if src is piece else (tmp, piece, [tmp])
 
 
 def _append_file(src: Path, dst: Path) -> None:

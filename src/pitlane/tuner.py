@@ -112,7 +112,7 @@ def tuner_router(app: "App") -> APIRouter:
         app.metrics.streams_active.set(len(app.pool.in_use))
         t = app.cfg.tuners
         return _AsgiAdapter(
-            RelayResponse(session, app.pool, square_sd=t.square_sd, keep_formats=t.keep_formats, locks=app.format_locks, gpu=app.gpu)
+            RelayResponse(session, app.pool, square_sd=t.square_sd, restart_on_format_change=t.restart_on_format_change, formats=app.channel_formats)
         )
 
     return r
