@@ -910,23 +910,55 @@ async def test_split_supplementary_programme_is_appended(env):
 
 
 @needs_ffmpeg
-async def test_part_in_other_codecs_is_converted_before_joining(env):
-    """LIVE-14: after a codec change Pitlane restarts the stream and Plex records a new part
-    in the new codecs. Joined as is, the file would mix codecs; the shorter part is converted."""
+async def test_piece_in_other_codecs_becomes_a_part(env):
+    """LIVE-14: after a codec change the relay restarts the stream and Plex records the rest in
+    the new codecs. One file cannot mix codecs and converting is too costly (4K HDR: 1 h 40 min
+    of full CPU, 2026-12-04), so the episode is kept as stacked parts, each untouched."""
     from pitlane.xmltv import session_window
 
-    app = await env()
+    app = await env(retention={"enabled": True, "dry_run": False, "keep": {}, "max_age": {"RACE": "1d"}})
     tmp = env.tmp
     s = app.calendar.session("2026-17-RACE")
     start, end = session_window(s, app.cfg)
-    first = make_ts_codec(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 8, "libx264", "aac")
+    name = "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts"
+    first = make_ts_codec(tmp / "dvr" / name, 8, "libx264", "aac")
     filed = await app.replays.process_file(first)
-    app.state.execute("UPDATE library_items SET filed_at=? WHERE session_id=?", ((start + (end - start) / 2).isoformat(), s.id))
-    second = make_ts_codec(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 4, "mpeg2video", "mp2")
+    episode = Path(filed["target"])
+    in_slot = (start + (end - start) / 2).isoformat()
+    app.state.execute("UPDATE library_items SET filed_at=? WHERE session_id=?", (in_slot, s.id))
+
+    second = make_ts_codec(tmp / "dvr" / name, 4, "mpeg2video", "mp2")
     os.utime(second, (end.timestamp(), end.timestamp()))
     r = await app.replays.process_file(second)
-    assert r["outcome"] == "appended"
-    target = Path(filed["target"])
-    assert codecs_of(target) == {"h264", "aac"}  # one set of codecs, the longer part's
-    assert 11.5 < ts_duration(target) < 12.5
-    assert not list(target.parent.glob(".*converting*")) and not list(target.parent.glob(".*joining"))
+    pt1, pt2 = episode.with_name(f"{episode.stem} - pt1.ts"), episode.with_name(f"{episode.stem} - pt2.ts")
+    assert r["outcome"] == "part" and r["target"] == str(pt2) and r["part"] == 2
+    assert not episode.exists() and pt1.exists() and pt2.exists() and not second.exists()
+    assert codecs_of(pt1) == {"h264", "aac"} and codecs_of(pt2) == {"mpeg2video", "mp2"}  # both untouched
+    rows = app.state.query("SELECT * FROM library_items WHERE session_id=? ORDER BY path", (s.id,))
+    assert [Path(x["path"]).name for x in rows] == [pt1.name, pt2.name]
+    assert len({x["plex_rating_key"] for x in rows}) == 1 and rows[0]["plex_rating_key"]
+    item = env.pms.episodes[rows[0]["plex_rating_key"]]
+    assert item.files == [str(pt1), str(pt2)]  # Plex stacks the parts into one episode
+    assert item.title == "Singapore Grand Prix – Race"
+
+    # A later piece in the second part's codecs joins that part.
+    app.state.execute("UPDATE library_items SET filed_at=? WHERE session_id=?", (in_slot, s.id))  # test clock: in the slot
+    third = make_ts_codec(tmp / "dvr" / name, 3, "mpeg2video", "mp2")
+    os.utime(third, (end.timestamp(), end.timestamp()))
+    r = await app.replays.process_file(third)
+    assert r["outcome"] == "appended" and r["target"] == str(pt2)
+    assert 6.5 < ts_duration(pt2) < 7.5
+
+    # Another codec change: part 3.
+    fourth = make_ts_codec(tmp / "dvr" / name, 2, "libx264", "aac")
+    os.utime(fourth, (end.timestamp(), end.timestamp()))
+    r = await app.replays.process_file(fourth)
+    assert r["outcome"] == "part" and r["part"] == 3
+    assert len(app.state.query("SELECT * FROM library_items WHERE session_id=?", (s.id,))) == 3
+
+    # Retention removes the episode once, with all its parts.
+    old = (app.clock() - timedelta(days=3)).isoformat()
+    app.state.execute("UPDATE library_items SET filed_at=? WHERE session_id=?", (old, s.id))
+    await app.replays.retention_once()
+    assert env.pms.deleted == [rows[0]["plex_rating_key"]]
+    assert app.state.query("SELECT * FROM library_items WHERE session_id=?", (s.id,)) == []

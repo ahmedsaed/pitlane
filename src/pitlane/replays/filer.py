@@ -19,7 +19,7 @@ from typing import Literal
 from ..models import SUPP_BASE, SessionType
 from ..state import State, now_iso
 from .matcher import Match
-from .naming import episode_path, extras_path
+from .naming import episode_path, extras_path, part_no, part_path
 
 Outcome = Literal["filed", "already_filed", "conflict", "duplicate"]
 
@@ -125,6 +125,19 @@ class Filer:
         others = [r for r in existing if Path(r["path"]) != target]
         if others and not target.exists():
             return FileResult("duplicate", Path(others[0]["path"]), episode_no, sha)
+
+        if not target.exists():
+            # The episode may already be filed as parts ("… - pt1", "… - pt2"): the plain name
+            # is then gone, but this file belongs to that episode (its last part decides).
+            parts = sorted(
+                (p for p in target.parent.glob(f"*{target.suffix}") if part_no(p) and part_path(p, 1) == part_path(target, 1)),
+                key=lambda p: part_no(p) or 0,
+            ) if target.parent.is_dir() else []  # fmt: skip
+            if parts:
+                if any(r["path"] == str(p) for r in existing for p in parts):
+                    await self._drop_source(src)
+                    return FileResult("already_filed", parts[-1], episode_no, sha)
+                return FileResult("conflict", parts[-1], episode_no, sha)
 
         if target.exists():
             if await sha256_async(target) == sha:

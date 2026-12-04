@@ -9,7 +9,7 @@ import asyncio
 import os
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -21,6 +21,7 @@ from ..models import SessionType
 from ..state import now_iso
 from ..xmltv import session_window
 from .filer import Filer, sha256_async
+from .naming import part_no, part_path
 from .matcher import Match, Matcher, NoMatch, ffprobe_tags
 from .plex import PlexClient
 from .spoilers import RESULT_KIND, episode_title, results_text, revealed_summary, safe_summary
@@ -350,27 +351,28 @@ class ReplayPipeline:
             return None
         return row
 
+    def _episode_rows(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        """All library rows of ``row``'s episode (one per part file), parts in order."""
+        if row["episode_no"] is None:
+            return [row]
+        rows = self.app.state.query(
+            "SELECT * FROM library_items WHERE season=? AND episode_no=?", (row["season"], row["episode_no"])
+        )
+        return sorted(rows, key=lambda r: part_no(r["path"]) or 0) or [row]
+
     async def _append_to(self, row: dict[str, Any], path: Path, m: Match, what: str) -> dict[str, Any]:
-        """Append ``path`` to the library item ``row`` (same broadcast, later piece). Pieces of
-        one episode can be filed at the same moment (2026-11-28: three at 19:10); they take turns."""
-        target = Path(row["path"])
-        async with self._append_locks.setdefault(str(target), asyncio.Lock()):
-            first, second, made = await _match_codecs(target, path)
-            if first is None or second is None:
-                for f in made:
-                    f.unlink(missing_ok=True)
-                dest = await self._to_review(path, "parts in different formats could not be matched", [str(target)], None)
-                return {"outcome": "needs_review", "reason": "formats differ", "path": str(dest)}
-            try:
-                joined = await _join_ts(first, second, out=target)
-            finally:
-                for f in made:
-                    f.unlink(missing_ok=True)
+        """Add ``path`` (same broadcast, later piece) to the library item ``row``: joined onto
+        its last part when the codecs match, else filed as the episode's next part. Pieces of one
+        episode can be filed at the same moment (2026-11-28: three at 19:10); they take turns."""
+        key = f"{row['season']}:{row['episode_no']}" if row["episode_no"] is not None else row["path"]
+        async with self._append_locks.setdefault(key, asyncio.Lock()):
+            row = self._episode_rows(row)[-1]  # the last part, as it is now
+            target = Path(row["path"])
+            if not _same_codecs(await _codecs(target), await _codecs(path)):
+                return await self._add_part(row, path, m)
+            joined = await _join_ts(target, path)
             if joined is not None:
                 os.replace(joined, target)
-            elif made:  # a converted part: a raw append would mix codecs again
-                dest = await self._to_review(path, "parts could not be joined", [str(target)], None)
-                return {"outcome": "needs_review", "reason": "join failed", "path": str(dest)}
             else:  # keep the footage even if the result's timestamps jump
                 log.warning("could not remux the joined episode; appended as is", extra={"file": path.name, "target": target.name})
                 await asyncio.to_thread(_append_file, path, target)
@@ -381,6 +383,41 @@ class ReplayPipeline:
         if self.plex and row["plex_rating_key"]:
             self._refresh_later(row["plex_rating_key"], target.name)
         return {"outcome": "appended", "target": str(target), "step": m.step, "episode_no": m.episode_no}
+
+    async def _add_part(self, row: dict[str, Any], path: Path, m: Match) -> dict[str, Any]:
+        """LIVE-14: a later piece in other codecs (the provider changed format and the relay
+        restarted the stream) is not converted: one file cannot mix codecs, and converting
+        4K HDR on the CPU took 1 h 40 min at full load (2026-12-04). The episode is kept as
+        parts instead: the episode file becomes "… - pt1", this piece "… - ptN". Plex stacks
+        them into one episode; every part keeps its own format and quality."""
+        rows = self._episode_rows(row)
+        first = Path(rows[0]["path"])
+        if part_no(first) is None:  # not split yet: the episode file becomes part 1
+            pt1 = part_path(first, 1)
+            await asyncio.to_thread(os.rename, first, pt1)
+            self.app.state.execute("UPDATE library_items SET path=? WHERE path=?", (str(pt1), str(first)))
+            rows = self._episode_rows({**rows[0], "path": str(pt1)})
+            first = pt1
+        n = max(part_no(r["path"]) or 1 for r in rows) + 1
+        new = part_path(first, n)
+        await asyncio.to_thread(shutil.move, str(path), str(new))
+        sha = await sha256_async(new)
+        base = rows[0]
+        self.app.state.execute(
+            "INSERT INTO library_items(path, session_id, season, episode_no, session_type, sha256, title, plex_rating_key, "
+            "metadata_applied_at, spoiler_state, filed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (str(new), base["session_id"], base["season"], base["episode_no"], base["session_type"], sha, base["title"],
+             base["plex_rating_key"], base["metadata_applied_at"], base["spoiler_state"], now_iso()),
+        )  # fmt: skip
+        log.info("codecs changed; filed as a new part", extra={"file": path.name, "target": new.name, "part": n, "episode": m.episode_no})
+        if self.plex:
+            # Renaming part 1 makes Plex see a new item: metadata and poster go on again, and
+            # every part's row follows the new key. The episode's own number and title, not
+            # the piece's ("… (continued)", "… (copy 1)").
+            ep = replace(m, episode_no=base["episode_no"], title=base["title"] or m.title, continues=None,
+                         session=m.continues or m.session)  # fmt: skip
+            await self.apply_plex(new, ep, base["episode_no"])
+        return {"outcome": "part", "target": str(new), "part": n, "step": m.step, "episode_no": base["episode_no"]}
 
     def _refresh_later(self, rating_key: str, name: str) -> None:
         """Ask Plex to re-read the episode once, ``refresh_delay`` after its last append."""
@@ -464,9 +501,10 @@ class ReplayPipeline:
             card = await asyncio.to_thread(render_card, m.event, m.session, m.title)
             await self.plex.set_poster(item.rating_key, card)
             self._spawn_poster_check(item.rating_key, card, target.name)
+            # Every part of the episode is the same Plex item (stacked "… - ptN" files).
             self.app.state.execute(
-                "UPDATE library_items SET plex_rating_key=?, metadata_applied_at=?, spoiler_state=? WHERE path=?",
-                (item.rating_key, now_iso(), spoiler_state, str(target)),
+                "UPDATE library_items SET plex_rating_key=?, metadata_applied_at=?, spoiler_state=? WHERE season=? AND episode_no=?",
+                (item.rating_key, now_iso(), spoiler_state, m.event.season, episode_no),
             )
             await self._ensure_show_metadata(item.rating_key, m.event.season)
         except Exception as e:
@@ -542,10 +580,12 @@ class ReplayPipeline:
         rows = self.app.state.query(
             "SELECT * FROM library_items WHERE spoiler_state='hidden' AND plex_rating_key IS NOT NULL"
         )
+        seen: set[str] = set()
         for row in rows:
             st = SessionType(row["session_type"])
-            if st not in RESULT_KIND:
+            if st not in RESULT_KIND or row["plex_rating_key"] in seen:
                 continue
+            seen.add(row["plex_rating_key"])  # the parts of an episode are one Plex item
             try:
                 watched = await self.plex.view_count(row["plex_rating_key"], token=token) > 0
             except httpx.HTTPStatusError as e:
@@ -567,7 +607,9 @@ class ReplayPipeline:
             if not results:
                 continue
             await self.plex.set_summary(row["plex_rating_key"], revealed_summary(safe_summary(event, session), results))
-            self.app.state.execute("UPDATE library_items SET spoiler_state='revealed' WHERE path=?", (row["path"],))
+            self.app.state.execute(
+                "UPDATE library_items SET spoiler_state='revealed' WHERE plex_rating_key=?", (row["plex_rating_key"],)
+            )
             revealed += 1
         return revealed
 
@@ -758,17 +800,25 @@ class ReplayPipeline:
             filed = _parse_iso(row["filed_at"])
             if too_old or (age is not None and filed is not None and now - filed > age):
                 doomed.append(row)
+        done: set[tuple[Any, Any]] = set()
         for row in doomed:
+            episode = (row["season"], row["episode_no"]) if row["episode_no"] is not None else (row["path"], None)
+            if episode in done:
+                continue  # another part of an episode already handled
+            done.add(episode)
+            parts = self._episode_rows(row)
             if rc.dry_run:
-                log.info("retention (dry-run) would delete", extra={"path": row["path"]})
+                log.info("retention (dry-run) would delete", extra={"path": row["path"], "parts": len(parts)})
                 continue
             if not self.plex or not row["plex_rating_key"]:
                 log.warning("retention skipped: item unknown to Plex", extra={"path": row["path"]})
                 continue
             try:
+                # One Plex item for all parts ("… - ptN"): deleting it removes every part file.
                 await self.plex.delete_item(row["plex_rating_key"])
-                self.app.state.execute("DELETE FROM library_items WHERE path=?", (row["path"],))
-                log.info("retention deleted", extra={"path": row["path"]})
+                for p in parts:
+                    self.app.state.execute("DELETE FROM library_items WHERE path=?", (p["path"],))
+                log.info("retention deleted", extra={"path": row["path"], "parts": len(parts)})
             except Exception as e:
                 log.error("retention delete failed", extra={"path": row["path"], "error": str(e)})
         return doomed
@@ -846,42 +896,12 @@ async def _codecs(path: Path) -> tuple[str | None, str | None, int | None]:
     return v.get("codec_name"), a.get("codec_name"), a.get("channels")
 
 
-VIDEO_ENCODERS = {
-    "h264": ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"],
-    "hevc": ["-c:v", "libx265", "-preset", "ultrafast", "-crf", "22", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error"],
-}
-
-
-async def _match_codecs(target: Path, piece: Path) -> tuple[Path | None, Path | None, list[Path]]:
-    """LIVE-14: parts of one recording in different codecs (the provider changed format and
-    Pitlane restarted the stream) cannot be appended as they are: one file mixing HEVC and
-    H.264 is what players and Plex fail on. Convert the shorter part to the longer part's
-    codecs, on the CPU at low priority (no live deadline), so the two can be joined.
-    Returns (first, second, temporary files); (None, None, ...) when that fails."""
-    from ..relay import ffmpeg_binary
-
-    a, b = await _codecs(target), await _codecs(piece)
-    if (a[0], a[1]) == (b[0], b[1]) or None in (a[0], b[0]):
-        return target, piece, []
-    da, db = await _duration(target) or 0.0, await _duration(piece) or 0.0
-    src, want = (piece, a) if db <= da else (target, b)
-    if want[0] not in VIDEO_ENCODERS:
-        return None, None, []
-    tmp = src.with_name(f".{src.name}.converting.ts")
-    audio = ["-c:a", want[1], *(["-ac", str(want[2])] if want[2] else []), "-b:a", "384k"] if want[1] else ["-an"]
-    log.info("parts in different formats; converting the shorter one", extra={"file": src.name, "to": f"{want[0]}/{want[1]}", "seconds": round(min(da, db))})
-    proc = await asyncio.create_subprocess_exec(
-        "nice", "-n", "10", ffmpeg_binary(), "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", str(src),
-        "-map", "0:v:0", "-map", "0:a?", *VIDEO_ENCODERS[want[0]], "-force_key_frames", "expr:gte(t,n_forced*2)",
-        *audio, "-f", "mpegts", str(tmp),
-        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
-    )  # fmt: skip
-    _, err = await proc.communicate()
-    if proc.returncode != 0:
-        log.warning("converting a part failed", extra={"file": src.name, "error": err.decode(errors="replace")[-300:]})
-        tmp.unlink(missing_ok=True)
-        return None, None, [tmp]
-    return (target, tmp, [tmp]) if src is piece else (tmp, piece, [tmp])
+def _same_codecs(a: tuple[str | None, str | None, int | None], b: tuple[str | None, str | None, int | None]) -> bool:
+    """Whether two pieces can be joined into one file: same video and audio codecs. Unknown
+    (not readable as media) counts as the same, so such files are appended as before."""
+    if a[0] is None or b[0] is None:
+        return True
+    return (a[0], a[1]) == (b[0], b[1])
 
 
 def _append_file(src: Path, dst: Path) -> None:

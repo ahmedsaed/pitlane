@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 EP = re.compile(r"S(\d{4})E(\d{4})")
+PART = re.compile(r" - pt(\d+)$")  # Plex stacks "… - pt1", "… - pt2" into one episode (verified 2026-12-04)
 
 
 @dataclass
@@ -31,6 +32,11 @@ class Episode:
     locked: set[str] = field(default_factory=set)
     posters: list[str] = field(default_factory=list)  # every upload URL received
     poster_list: list[dict] = field(default_factory=list)  # what GET …/posters returns
+    more_files: list[str] = field(default_factory=list)  # stacked parts after the first
+
+    @property
+    def files(self) -> list[str]:
+        return [self.file, *self.more_files]
 
 
 class FakePMS:
@@ -98,7 +104,7 @@ class FakePMS:
             "grandparentRatingKey": self.SHOW_KEY,
             "parentRatingKey": self._season_key(e.season),
             "viewCount": e.view_count if view_count is None else view_count,
-            "Media": [{"Part": [{"file": e.file}]}],
+            "Media": [{"Part": [{"file": f} for f in e.files]}],
         }
 
     async def refresh(self, request: Request):
@@ -106,9 +112,28 @@ class FakePMS:
             return err
         folder = Path(request.query_params.get("path", ""))
         if folder.is_dir():
+            # Files of this folder that are gone (renamed or deleted) leave their episode;
+            # an episode left without files is removed, as a real scan does.
+            for rk, e in list(self.episodes.items()):
+                if Path(e.file).parent != folder:
+                    continue
+                kept = [f for f in e.files if Path(f).exists()]
+                if not kept:
+                    del self.episodes[rk]
+                else:
+                    e.file, e.more_files = kept[0], kept[1:]
             for f in sorted(folder.iterdir()):
                 m = EP.search(f.name)
-                if not f.is_file() or not m or any(e.file == str(f) for e in self.episodes.values()):
+                if not f.is_file() or not m or any(str(f) in e.files for e in self.episodes.values()):
+                    continue
+                base = PART.sub("", f.stem)
+                stack = next(
+                    (e for e in self.episodes.values()
+                     if Path(e.file).parent == folder and PART.search(Path(e.file).stem) and PART.sub("", Path(e.file).stem) == base),
+                    None,
+                ) if PART.search(f.stem) else None  # fmt: skip
+                if stack is not None:
+                    stack.more_files = sorted([*stack.more_files, str(f)])
                     continue
                 self._next += 1
                 rk = str(self._next)
