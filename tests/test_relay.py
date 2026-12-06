@@ -332,6 +332,42 @@ async def test_reconnects_before_giving_up(harness):
 
 
 @needs_ffmpeg
+async def test_provider_interruption_is_one_notification(harness, caplog):
+    """LIVE-15: the provider cuts the channel and answers 503 for a while (observed at
+    programme boundaries). The warnings stay in the log; one message says what happened."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="pitlane")
+    app = harness.app
+    sent: list[tuple] = []
+    app.interruptions._send = lambda: lambda *a: sent.append(a)
+    async with httpx.AsyncClient(base_url=harness.base, timeout=30) as c:
+        async with c.stream("GET", "/auto/v101") as resp:
+            await read_bytes(resp, 20_000, 10)
+            for p in harness.proxies:
+                p.set_mode("drop")
+                p.set_mode("error")
+
+            async def drain():
+                async for _ in resp._pl_iter:
+                    pass
+
+            await asyncio.wait_for(drain(), 30)
+        assert await wait_until(lambda: app.interruptions.active("f1-main"), 5)
+        assert (await c.get("/auto/v101")).status_code == 503  # Plex retries too early
+        for p in harness.proxies:
+            p.set_mode("pass")
+        async with c.stream("GET", "/auto/v101") as resp:
+            assert resp.status_code == 200
+            await read_bytes(resp, 20_000, 10)
+    assert await wait_until(lambda: not app.pool.in_use and not app.tracker.live, 5)
+    assert len(sent) == 1 and " dropped for " in sent[0][0] and "New connections at" in sent[0][1]
+    quiet = [r for r in caplog.records if r.getMessage() in ("all sources exhausted; ending stream", "tune failed")]
+    assert quiet and all(r.notify is False for r in quiet)
+    assert all(r.levelno == logging.INFO for r in caplog.records if r.getMessage() == "reconnecting to source")
+
+
+@needs_ffmpeg
 async def test_refused_account_alert_and_reason(harness, caplog):
     """A 401 from the provider gives one clear "provider refused the account" error, and the
     "tune failed" warning says why instead of only "no usable sources"."""

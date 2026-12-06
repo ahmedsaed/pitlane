@@ -343,6 +343,8 @@ class RelayHooks:
     open_vod: Callable[[Any], Awaitable[Any]] | None = None
     # True when the picked title plays from the library (no provider connection needed)
     vod_is_local: Callable[[], bool] | None = None
+    # LIVE-15: provider interruptions reported as one notification (interruptions.Interruptions)
+    interruptions: Any = None
 
 
 class TuneFailed(Exception):
@@ -536,6 +538,8 @@ class StreamSession:
                 continue
             log.info("source reconnected" if reconnecting else "source started", extra={"channel": self.channel.id, "source": src.id, "label": src.label})
             self._source_since = time.monotonic()
+            if self.hooks.interruptions is not None:
+                self.hooks.interruptions.recovered(self.channel.id)
             return data
 
     async def _reconnect(self, src: Source) -> bytes | None:
@@ -551,7 +555,9 @@ class StreamSession:
             self._reconnects = 0
         while self._reconnects < self.reconnect_attempts:
             self._reconnects += 1
-            log.warning("reconnecting to source", extra={"channel": self.channel.id, "source": src.id, "attempt": self._reconnects})
+            # A reconnect that works is a second of picture; one that does not ends in
+            # "all sources exhausted", which is what gets reported.
+            log.info("reconnecting to source", extra={"channel": self.channel.id, "source": src.id, "attempt": self._reconnects})
             await asyncio.sleep(RECONNECT_DELAY_S)
             self._idx = len(self.sources) - 1  # exhaustion leaves the index past the end
             self.sources.append(src)
@@ -662,7 +668,13 @@ class StreamSession:
             except TuneFailed:
                 data = await self._reconnect(src)
                 if data is None:
-                    log.warning("all sources exhausted; ending stream", extra={"channel": self.channel.id, "error": self._last_error or None})
+                    tracked = self.hooks.interruptions is not None and not refused_status(self._last_error)
+                    log.warning(
+                        "all sources exhausted; ending stream",
+                        extra={"channel": self.channel.id, "error": self._last_error or None, "notify": not tracked},
+                    )
+                    if tracked:
+                        self.hooks.interruptions.begin(self.channel.id, self.channel.name, self._last_error)
                     return
             yield data
 
@@ -755,7 +767,11 @@ class RelayResponse:
         try:
             first = await s.tune()
         except TuneFailed as e:
-            log.warning("tune failed", extra={"channel": s.channel.id, "reason": str(e), "error": s._last_error or None})
+            known = s.hooks.interruptions is not None and s.hooks.interruptions.retry_failed(s.channel.id, s._last_error)
+            log.warning(
+                "tune failed",
+                extra={"channel": s.channel.id, "reason": str(e), "error": s._last_error or None, "notify": not known},
+            )
             s.metrics.tuner_rejections.inc()
             body = b"No source could start\n"
             await send({"type": "http.response.start", "status": 503, "headers": [

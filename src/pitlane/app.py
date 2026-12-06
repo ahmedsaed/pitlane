@@ -93,6 +93,9 @@ class App:
         from .convert import ChannelFormats
 
         self.channel_formats = ChannelFormats()  # LIVE-14
+        from .interruptions import Interruptions
+
+        self.interruptions = Interruptions(lambda: self.notifier.notify if self.notifier else None, tz=self.cfg.epg.timezone)  # LIVE-15
         self._tasks: list[asyncio.Task] = []
         self._xmltv_cache: tuple[Any, bytes, str] | None = None
         self._reload_lock = asyncio.Lock()
@@ -328,6 +331,7 @@ class App:
             limiter=self.connections,
             open_vod=self._open_vod,
             vod_is_local=lambda: bool(self.vod and self.vod.selection_is_local()),
+            interruptions=self.interruptions,
         )
 
     async def free_provider(self, provider: str, seconds: float | None) -> dict[str, int]:

@@ -27,7 +27,7 @@ log = logging.getLogger("pitlane.notify")
 PRIORITY = {logging.WARNING: 3, logging.ERROR: 4, logging.CRITICAL: 5}
 TAGS = {logging.WARNING: ["warning"], logging.ERROR: ["rotating_light"], logging.CRITICAL: ["rotating_light"]}
 THROTTLE_KEYS = ("channel", "source", "provider", "file")
-SKIP_FIELDS = {"cid", "color_message"}
+SKIP_FIELDS = {"cid", "color_message", "notify"}
 _URL_PATH = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^/\s\"'|]+)/[^\s\"'|]*", re.IGNORECASE)
 QUEUE_MAX = 100
 
@@ -111,6 +111,8 @@ class NtfyHandler(logging.Handler):
     # ------------------------------------------------------------------ logging
     def emit(self, record: logging.LogRecord) -> None:
         if not record.name.startswith("pitlane") or record.name.startswith("pitlane.notify"):
+            return
+        if getattr(record, "notify", True) is False:  # reported another way (interruptions.py)
             return
         if self._loop is None or self._queue is None or self._loop.is_closed():
             return
