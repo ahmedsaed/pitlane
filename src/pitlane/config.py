@@ -303,7 +303,9 @@ class ManualProgrammeCfg(Strict):
     anchor: Literal["start", "end"] = "start"
     offset: Duration = timedelta(0)
     duration: Duration
-    supplementary_index: int = Field(ge=1, le=89)
+    # No longer used: the episode number follows from the session and the programme's
+    # position around it (docs/epg.md "Episode numbering"). Accepted so older configs load.
+    supplementary_index: int | None = Field(None, ge=1, le=89)
 
     @model_validator(mode="after")
     def _after_end(self) -> "ManualProgrammeCfg":
@@ -311,6 +313,26 @@ class ManualProgrammeCfg(Strict):
             # it would overlap the session, and overlaps cut the earlier programme (the session)
             raise ValueError("offset: must be 0 or more with anchor: end")
         return self
+
+    @property
+    def after(self) -> bool:
+        """Airs after the session starts (numbered after it) rather than before."""
+        return self.anchor == "end" or self.offset >= timedelta(0)
+
+
+def manual_positions(manual: list[ManualProgrammeCfg]) -> list[tuple[bool, int]]:
+    """``(after, k)`` per manual programme: its 1-based position among the programmes on
+    the same side of the same session type, in airing order (docs/epg.md "Episode numbering").
+    Programmes with the same title on several channels share a position."""
+    keys: dict[tuple[SessionType, bool], list[tuple[bool, timedelta, str]]] = {}
+    for m in manual:
+        k = (m.anchor == "end", m.offset, m.title)
+        group = keys.setdefault((m.relative_to, m.after), [])
+        if k not in group:
+            group.append(k)
+    for group in keys.values():
+        group.sort()
+    return [(m.after, keys[(m.relative_to, m.after)].index((m.anchor == "end", m.offset, m.title)) + 1) for m in manual]
 
 
 def _post_roll(v: Any) -> Any:
@@ -343,6 +365,17 @@ class EpgCfg(Strict):
     # QA-002 / QA-007: zone used for the "{local time}" in filler sub-titles. Not in
     # configuration.md; default UTC keeps output identical to having no option.
     timezone: str = "UTC"
+
+    @model_validator(mode="after")
+    def _manual_fits(self) -> EpgCfg:
+        from .models import AFTER_SLOTS, BEFORE_SLOTS
+
+        for m, (after, k) in zip(self.manual, manual_positions(self.manual), strict=True):
+            limit = AFTER_SLOTS if after else BEFORE_SLOTS
+            if k > limit:
+                side = "after" if after else "before"
+                raise ValueError(f"manual: at most {limit} programmes {side} a {m.relative_to.value} session ({m.title!r})")
+        return self
 
     @field_validator("post_roll")
     @classmethod

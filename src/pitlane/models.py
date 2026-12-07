@@ -54,42 +54,69 @@ SPRINT_ORDER: dict[SessionType, int] = {
     SessionType.RACE: 5,
 }
 
-SUPP_BASE = 10  # supplementary episodes: round*100 + 10 + n, n >= 1 (docs/epg.md)
+# docs/epg.md "Episode numbering". Within a round (episode round × 100 + slot), Plex orders
+# a season by episode number, so the numbers follow the airing order:
+#   session in position o (1..5)          slot o × 10          (10, 20, 30, 40, 50)
+#   programme after session o             slot o × 10 + 1..4   (Post-Qualifying Analysis = 41)
+#   programme before session o            slot o × 10 - 5..-1  (a pre-race build-up = 45)
+#   "(continued)" slots (EPG-8)           slots 60..89         (joined into the session's file)
+#   supplementary items with no session   slots 90..99         (drop folder, downloads)
+SESSION_STEP = 10
+AFTER_SLOTS = 4
+BEFORE_SLOTS = 5
+CONTINUATION_FIRST = 60
+CONTINUATION_SLOTS = 6
+EXTRAS_FIRST = 90
 
 
 def episode_number(round_: int, order: int) -> int:
-    """``episode_no = round × 100 + order`` (docs/epg.md, "Episode numbering")."""
-    return round_ * 100 + order
+    """``episode_no = round × 100 + order × 10`` (docs/epg.md, "Episode numbering")."""
+    return round_ * 100 + order * SESSION_STEP
 
 
-def supplementary_episode_number(round_: int, index: int) -> int:
-    """Supplementary items use ``round × 100 + 10 + n`` with n starting at 1 (REP-7)."""
-    if not 1 <= index <= 89:
-        raise ValueError("supplementary index must be within 1..89")
-    return round_ * 100 + SUPP_BASE + index
+def _session_order(session_episode: int) -> tuple[int, int]:
+    rnd, slot = divmod(session_episode, 100)
+    order, rest = divmod(slot, SESSION_STEP)
+    if rest or not 1 <= order <= 5:
+        raise ValueError(f"E{session_episode} is not a session's episode number")
+    return rnd, order
 
 
-# EPG-8: "(continued)" slots of a session that runs late use supplementary indexes 60..89:
-# six per session, for the session in slot 1..5 of its round (episode round x 100 + slot).
-CONTINUATION_FIRST = 60
-CONTINUATION_SLOTS = 6
+def supplementary_episode_number(session_episode: int, after: bool, k: int) -> int:
+    """The ``k``-th (1-based) programme after (or before) a session, numbered next to it."""
+    _session_order(session_episode)  # raises for a number that is not a session
+    if after:
+        if not 1 <= k <= AFTER_SLOTS:
+            raise ValueError(f"at most {AFTER_SLOTS} programmes after a session")
+        return session_episode + k
+    if not 1 <= k <= BEFORE_SLOTS:
+        raise ValueError(f"at most {BEFORE_SLOTS} programmes before a session")
+    return session_episode - BEFORE_SLOTS - 1 + k
+
+
+def is_supplementary(episode_no: int) -> bool:
+    """True for programmes around a session and for extras; False for sessions and "(continued)" slots."""
+    slot = episode_no % 100
+    if CONTINUATION_FIRST <= slot < EXTRAS_FIRST:
+        return False
+    return slot % SESSION_STEP != 0 and SESSION_STEP - BEFORE_SLOTS <= slot or slot >= EXTRAS_FIRST
 
 
 def continuation_episode_number(session_episode: int, k: int) -> int:
     """Episode number of the ``k``-th (1-based) "(continued)" slot of a session."""
-    rnd, slot = divmod(session_episode, 100)
-    if not 1 <= slot <= 5 or not 1 <= k <= CONTINUATION_SLOTS:
+    rnd, order = _session_order(session_episode)
+    if not 1 <= k <= CONTINUATION_SLOTS:
         raise ValueError("continuation outside the reserved range")
-    return supplementary_episode_number(rnd, CONTINUATION_FIRST - 1 + (slot - 1) * CONTINUATION_SLOTS + k)
+    return rnd * 100 + CONTINUATION_FIRST + (order - 1) * CONTINUATION_SLOTS + k - 1
 
 
 def continuation_of(episode_no: int) -> tuple[int, int] | None:
     """``(session episode number, k)`` for a "(continued)" episode number, else None."""
     rnd, slot = divmod(episode_no, 100)
-    idx = slot - SUPP_BASE - CONTINUATION_FIRST
+    idx = slot - CONTINUATION_FIRST
     if not 0 <= idx < 5 * CONTINUATION_SLOTS:
         return None
-    return rnd * 100 + idx // CONTINUATION_SLOTS + 1, idx % CONTINUATION_SLOTS + 1
+    return episode_number(rnd, idx // CONTINUATION_SLOTS + 1), idx % CONTINUATION_SLOTS + 1
 
 
 @dataclass

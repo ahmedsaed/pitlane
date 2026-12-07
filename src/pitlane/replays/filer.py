@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from ..models import SUPP_BASE, SessionType
+from ..models import EXTRAS_FIRST, SessionType
 from ..state import State, now_iso
 from .matcher import Match
 from .naming import episode_path, extras_path, part_no, part_path
@@ -65,7 +65,7 @@ class Filer:
 
     # ------------------------------------------------------------------ SUPP numbering
     def _used_supp_numbers(self, season: int, rnd: int) -> set[int]:
-        lo, hi = rnd * 100 + SUPP_BASE + 1, rnd * 100 + 99
+        lo, hi = rnd * 100 + EXTRAS_FIRST, rnd * 100 + 99
         used = {
             r["episode_no"]
             for r in self.state.query(
@@ -84,7 +84,7 @@ class Filer:
 
     def _next_supp(self, season: int, rnd: int) -> int:
         used = self._used_supp_numbers(season, rnd)
-        for n in range(rnd * 100 + SUPP_BASE + 1, rnd * 100 + 100):
+        for n in range(rnd * 100 + EXTRAS_FIRST, rnd * 100 + 100):  # extras with no session: after the round
             if n not in used:
                 return n
         raise RuntimeError(f"no free supplementary episode numbers for {season} round {rnd}")

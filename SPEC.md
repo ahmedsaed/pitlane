@@ -72,7 +72,7 @@ Pitlane is a single long-running service that connects operator-configured motor
 - **REP-4** A `replay`-capable provider MAY return items for an event. Pitlane MUST download them with `ffmpeg` (stream copy) into the inbox, then process them as in REP-1. Downloads MUST be restartable, de-duplicated by `(event, session, provider_item_id)`, and limited by a concurrency setting.
 - **REP-5** After a file is placed, Pitlane MUST trigger a targeted PMS scan of that folder only, then apply metadata through the PMS HTTP API: title, summary, originally-available date, poster, and lock flags.
 - **REP-6** Spoiler mode (on by default) MUST keep results out of every Pitlane-written summary, title, and poster. Results MAY be written into the summary only after PMS reports the item as watched (`viewCount > 0`) for the configured user.
-- **REP-7** Supplementary items (build-up, analysis, shows) MUST be stored either as episodes numbered after the core sessions or as extras. The operator chooses which (default: episodes, see `docs/replays.md`).
+- **REP-7** Supplementary items (build-up, analysis, shows) MUST be stored either as episodes numbered next to the session they belong to, so Plex lists them in airing order (docs/epg.md "Episode numbering"), or as extras. The operator chooses which (default: episodes, see `docs/replays.md`).
 - **REP-8** Retention: Pitlane MAY delete library items older than N seasons per session type (e.g. keep races forever, drop FP after 1 season). It is off by default and MUST support dry-run.
 
 ### 2.5 Movies and shows (VOD)

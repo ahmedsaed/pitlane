@@ -14,7 +14,7 @@ from xml.sax.saxutils import escape, quoteattr
 from zoneinfo import ZoneInfo
 
 from .calendar.jolpica import Calendar
-from .config import ChannelCfg, Config
+from .config import ChannelCfg, Config, manual_positions
 from .models import Event, Session, SessionType, continuation_episode_number, supplementary_episode_number
 
 GENERATOR = "Pitlane"
@@ -154,7 +154,7 @@ def _session_programmes(
                         )
                     )
             # EPG-7 manual programmes, anchored to a session type of each event.
-            for m in cfg.epg.manual:
+            for m, (after, k) in zip(cfg.epg.manual, manual_positions(cfg.epg.manual), strict=True):
                 if m.channel != ch.id:
                     continue
                 anchor = ev.session(m.relative_to)
@@ -175,7 +175,7 @@ def _session_programmes(
                         desc=description(ev),
                         categories=("Sports", "Motorsport"),
                         season=ev.season,
-                        episode_no=supplementary_episode_number(ev.round, m.supplementary_index),
+                        episode_no=supplementary_episode_number(anchor.episode_no, after, k),
                         date=start,
                         # QA-004: manual supplementary items are marked new so the
                         # single series rule (EPG-6) records them too.

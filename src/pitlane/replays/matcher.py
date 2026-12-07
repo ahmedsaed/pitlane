@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from ..calendar.jolpica import Calendar
-from ..models import SESSION_TITLES, SUPP_BASE, Event, Session, SessionType, continuation_of
+from ..models import SESSION_TITLES, Event, Session, SessionType, continuation_of, is_supplementary
 from .parsing import EPISODE_RE, ParsedName, normalize, parse_episode, parse_name, resolve_events
 
 
@@ -215,7 +215,7 @@ class Matcher:
         return None, f"episode E{episode_no}: season unknown"
 
     def _from_episode(self, cal: Calendar, season: int, episode_no: int, path: Path) -> Match | str:
-        rnd, slot = divmod(episode_no, 100)
+        rnd = episode_no // 100
         ev = cal.event_by_round(season, rnd)
         if ev is None:
             return "no such event"
@@ -225,7 +225,7 @@ class Matcher:
             if parent is None:
                 return "no such session"
             return Match(ev, parent.type, parent, episode_no, f"{parent.title} (continued)", "continuation", continues=parent)
-        if SUPP_BASE < slot <= 99:
+        if is_supplementary(episode_no):
             title = _title_after_episode(path.stem, ev) or descriptive_title(path.stem, ev, self.series_title)
             return Match(ev, SessionType.SUPP, None, episode_no, title, "episode")
         s = cal.session_by_episode(season, episode_no)

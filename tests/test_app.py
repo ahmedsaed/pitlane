@@ -142,11 +142,11 @@ async def test_reload_valid_and_invalid(client):
 async def test_xmltv_endpoint(client):
     r = await client.get("/xmltv.xml")
     assert r.status_code == 200 and r.headers["content-type"].startswith("application/xml")
-    assert b'<channel id="f1-main.pitlane">' in r.content and b"S2026E1705" in r.content
+    assert b'<channel id="f1-main.pitlane">' in r.content and b"S2026E1750" in r.content
 
 
 async def test_title_card(client):
-    r = await client.get("/static/cards/2026-17/1705.png")
+    r = await client.get("/static/cards/2026-17/1750.png")
     assert r.status_code == 200 and r.content[:8] == b"\x89PNG\r\n\x1a\n"
     from PIL import Image
 
@@ -195,5 +195,5 @@ async def test_title_cards_reachable_without_ui_password(client):
     /static/cards/… must stay outside the dashboard password (cards are spoiler-safe)."""
     assert client.pl.cfg.server.ui_password  # the fixture sets a UI password
     assert (await client.get("/")).status_code == 401
-    r = await client.get("/static/cards/2026-17/1705.png")  # no Authorization header
+    r = await client.get("/static/cards/2026-17/1750.png")  # no Authorization header
     assert r.status_code == 200 and r.headers["content-type"] == "image/png"

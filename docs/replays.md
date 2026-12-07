@@ -18,8 +18,8 @@ All three end up in an **inbox** folder and go through the same match → file �
 
 Pitlane tries the steps in order and stops at the first that gives exactly one session:
 
-1. **Episode number.** Read `SxxxxEyyyy` from the filename, or from the container's metadata tags. `S2026E1705` → season 2026, round 17, order 5.
-   - Plex DVR schedules recordings as `Formula 1 - E1703 - Singapore Grand Prix – Sprint`, **without a season** **[verified 2026-10-09, real PMS]** (from PMS's DVR log). Accept `E(\d{3,4})` after the series title as an episode number when the season can be taken unambiguously from the parent folder name (`Season 2026`) or, failing that, from the year of the file's recording start. Otherwise fall through to steps 2 and 3. The final on-disk path Plex DVR uses is still **[verify]** (first real recording).
+1. **Episode number.** Read `SxxxxEyyyy` from the filename, or from the container's metadata tags. `S2026E1750` → season 2026, round 17, the race (order 5 × 10; numbering in docs/epg.md).
+   - Plex DVR schedules recordings as `Formula 1 - E1730 - Singapore Grand Prix – Sprint`, **without a season** **[verified 2026-10-09, real PMS]** (from PMS's DVR log). Accept `E(\d{3,4})` after the series title as an episode number when the season can be taken unambiguously from the parent folder name (`Season 2026`) or, failing that, from the year of the file's recording start. Otherwise fall through to steps 2 and 3. The final on-disk path Plex DVR uses is still **[verify]** (first real recording).
 2. **Filename parsing.** Normalize the name (lowercase, separators → spaces) and extract:
    - season: `\b(19|20)\d{2}\b`
    - round: `\bround\s*(\d{1,2})\b` | `\br(\d{1,2})\b` | `\b(\d{4})x(\d{2})\b` (season×round)
@@ -41,7 +41,7 @@ Pitlane tries the steps in order and stops at the first that gives exactly one s
 Rules:
 
 - If a step yields more than one candidate, it does not match. Pitlane moves on to the next step, and if none match, the file goes to `needs-review` with every candidate listed.
-- SUPP items keep their original descriptive title as the episode title and get the next free index in `round × 100 + 11..99`.
+- SUPP items keep their original descriptive title as the episode title and keep the number they were recorded under (next to their session, docs/epg.md); a SUPP file with no number gets the next free one in `round × 100 + 90..99`.
 - SUPP items have no fixed target before an index is assigned. If an incoming SUPP file is byte-identical to a SUPP item already filed for the **same event**, that existing path counts as its own target ("already filed", REP-3), not as a `duplicate`.
 - A manual assignment in the UI is saved as a rule keyed on the file hash. Re-processing the same file uses the saved assignment.
 
@@ -53,13 +53,13 @@ Plex TV naming, with the season as the year and the episode numbering from `epg.
 <library_root>/
   Formula 1/
     Season 2026/
-      Formula 1 - S2026E0101 - Australian Grand Prix - Practice 1.mkv
-      Formula 1 - S2026E0104 - Australian Grand Prix - Qualifying.mkv
-      Formula 1 - S2026E0105 - Australian Grand Prix - Race.mkv
-      Formula 1 - S2026E0111 - Australian Grand Prix - Pre-Race Build-Up.mkv
+      Formula 1 - S2026E0110 - Australian Grand Prix - Practice 1.mkv
+      Formula 1 - S2026E0140 - Australian Grand Prix - Qualifying.mkv
+      Formula 1 - S2026E0145 - Australian Grand Prix - Pre-Race Build-Up.mkv
+      Formula 1 - S2026E0150 - Australian Grand Prix - Race.mkv
 ```
 
-- The episode number is zero-padded to 4 digits so sorting works. Plex reads `E0105` as episode 105 **[verify]**.
+- The episode number is zero-padded to 4 digits so sorting works. Plex reads `E0150` as episode 150 **[verify]**.
 - Filenames are sanitized: `/\:*?"<>|` are removed and whitespace is collapsed.
 - The container is kept (`.ts`, `.mkv`, `.mp4`). Optional `remux_to: mkv` runs `ffmpeg -c copy` before filing. This is safe because there is no re-encode.
 - `file_mode: move | hardlink | copy` (default `move`; with `hardlink`, the DVR copy stays in place).

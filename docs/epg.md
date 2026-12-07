@@ -40,10 +40,20 @@ SprintQualifying? (older seasons: SprintShootout?), Sprint?, Qualifying { date, 
 
 ### Episode numbering
 
-`episode_no = round × 100 + order` (Australian GP 2026 race → `105`; Round 16 qualifying → `1604`).
+`episode_no = round × 100 + order × 10` (Australian GP 2026 race → `150`; Round 16 qualifying → `1640`). Plex orders a season by episode number (not by title or date), so every programme is numbered in airing order, next to the session it belongs to:
+
+| Slot within the round | What | Example (round 17) |
+|---|---|---|
+| `order × 10` | the session | 1740 Qualifying, 1750 Race |
+| `order × 10 + 1 … 4` | programmes after the session (`anchor: end`, or a positive offset) | 1741 Post-Qualifying Analysis, 1751 Post-Race Analysis |
+| `order × 10 − 5 … − 1` | programmes before the session (negative offset) | 1745 Pre-Race Build-Up |
+| `60 … 89` | "(continued)" slots of a session that runs late (EPG-8) | 1778 Qualifying (continued) |
+| `90 … 99` | supplementary files tied to no session (drop folder, downloads) | 1790 |
+
+Programmes on the same side of a session are numbered in airing order (by offset). Until 2026-12-06 the scheme was `round × 100 + order` with supplementary items from `+ 11`, which put every analysis show after the race; the 2026 library was renumbered then.
 
 - Season = the championship year.
-- Supplementary items (REP-7) use `round × 100 + 10 + n`, starting at 11.
+- Supplementary items (REP-7) get their number from the table above; `supplementary_index` in older configs is accepted and ignored.
 - The same numbering is used in XMLTV, recordings, and the replay library, so DVR recordings land in the same episode slot as replays.
 
 ## XMLTV output (`GET /xmltv.xml`)
@@ -64,8 +74,8 @@ SprintQualifying? (older seasons: SprintShootout?), Sprint?, Qualifying { date, 
     <desc lang="en">Round 17 of the 2026 season at Marina Bay Street Circuit, Singapore.</desc>
     <category lang="en">Sports</category>
     <category lang="en">Motorsport</category>
-    <episode-num system="xmltv_ns">2025.1704.</episode-num>
-    <episode-num system="onscreen">S2026E1705</episode-num>
+    <episode-num system="xmltv_ns">2025.1749.</episode-num>
+    <episode-num system="onscreen">S2026E1750</episode-num>
     <date>20261011</date>
     <new/>
   </programme>
@@ -74,7 +84,7 @@ SprintQualifying? (older seasons: SprintShootout?), Sprint?, Qualifying { date, 
 
 Rules:
 
-- `xmltv_ns` is zero-based: `season-1 . episode-1 . part`. Example: S2026E1705 → `2025.1704.`.
+- `xmltv_ns` is zero-based: `season-1 . episode-1 . part`. Example: S2026E1750 → `2025.1749.`.
 - `start` = official start − `pre_roll` (default 10 min). `stop` = start + nominal + `post_roll` (default 20 min for RACE, 10 min otherwise).
 - When two padded windows on the same channel overlap, the earlier programme's `stop` is cut to the later programme's `start`. Programmes never overlap.
 - `<new/>` is set for every session programme, so that "record new episodes only" rules in Plex fire. A single series rule scheduling every session across weekends is **[verified 2026-10-09, real PMS]**. Filler is never marked new.
@@ -100,7 +110,7 @@ epg:
       relative_to: RACE              # anchor session
       offset: -90m
       duration: 75m
-      supplementary_index: 1         # → episode round*100 + 11
+                                     # → episode round*100 + 45, just before the race (50)
 ```
 
 Manual items repeat every weekend because they're anchored to a session type, not a date.
@@ -110,14 +120,14 @@ Manual items repeat every weekend because they're anchored to a session type, no
 ```yaml
 epg:
   manual:
-    - { channel: f1-main, title: Post-Qualifying Analysis, relative_to: QUALI,  anchor: end, duration: 30m, supplementary_index: 1 }
-    - { channel: f1-main, title: Post-Race Analysis,       relative_to: RACE,   anchor: end, duration: 30m, supplementary_index: 2 }
-    - { channel: f1-main, title: Post-Sprint Analysis,     relative_to: SPRINT, anchor: end, duration: 30m, supplementary_index: 3 }
+    - { channel: f1-main, title: Post-Qualifying Analysis, relative_to: QUALI,  anchor: end, duration: 30m }
+    - { channel: f1-main, title: Post-Race Analysis,       relative_to: RACE,   anchor: end, duration: 30m }
+    - { channel: f1-main, title: Post-Sprint Analysis,     relative_to: SPRINT, anchor: end, duration: 30m }
 ```
 
 On a weekend without a sprint the `SPRINT` entry simply produces nothing.
 
-The programme starts exactly where the session's slot ends, so the two recordings are back to back with nothing missed in between. Like every manual item it is a new supplementary episode (round × 100 + 10 + index, e.g. S2026E1812), so the single "Formula 1" series rule records it and replay filing puts it next to the race. With `anchor: end`, `offset` must be 0 or more: an earlier start would overlap the session, and overlaps are resolved by cutting the earlier programme, which would shorten the session's own recording.
+The programme starts exactly where the session's slot ends, so the two recordings are back to back with nothing missed in between. Like every manual item it is a new supplementary episode numbered right after its session (S2026E1851 after the race, S2026E1841 after qualifying), so the single "Formula 1" series rule records it and Plex lists it right after the session. With `anchor: end`, `offset` must be 0 or more: an earlier start would overlap the session, and overlaps are resolved by cutting the earlier programme, which would shorten the session's own recording.
 
 ## Sessions that run late (EPG-8)
 
@@ -136,7 +146,7 @@ epg:
 
 - **Why separate slots.** Plex does not move the stop of a recording that has already started when the guide changes; it keeps the old end **[observed 2026-11-07, PMS 1.43.5, Brazilian GP qualifying]**. It does schedule slots added a few minutes ahead.
 - **When a session is over.** `SessionStatus` `Finalised` or `Ends`; or `Finished`, except in qualifying (and sprint qualifying) before part 3 (`SessionData` `QualifyingPart`). Qualifying shows `Finished` after every part, also while the next part is delayed: on 2026-11-07 Q2 ended under a red flag at 20:05 UTC and Q3 had not started 30 minutes later. `Inactive` (before the start, breaks) and `Aborted` (red flag) mean it is not over.
-- **Numbering.** Slot k of the session in slot n of its round is supplementary index 59 + (n − 1) × 6 + k: episodes round × 100 + 70 … 99 (S2026E2088 is qualifying's first "(continued)" slot). Like other supplementary items they are new, so the series rule records them.
+- **Numbering.** Slot k of the session in position n of its round is episode round × 100 + 60 + (n − 1) × 6 + (k − 1): slots 60 … 89 (S2026E2078 is qualifying's first "(continued)" slot). Like other supplementary items they are new, so the series rule records them.
 - **Filing.** A "(continued)" recording is appended to its session's episode (MPEG-TS files concatenate), then Plex re-reads the file (`PUT /library/metadata/{id}/analyze`). Without the session's episode it goes to needs-review.
 - **No live timing** (service down, or it shows another session): nothing is added and the schedule applies. If the service starts requiring a login, the feature stops extending, it never breaks recordings.
 - A slot that was added is kept even if the session ends early inside it: it still records, and the post-session programme follows it.

@@ -142,8 +142,8 @@ def test_session_keywords():
 def test_naming():
     assert sanitize('a/b\\c:d*e?f"g<h>i|j   k') == "abcdefghij k"
     assert (
-        episode_filename("Formula 1", 2026, 105, "Australian Grand Prix", "Race", ".MKV")
-        == "Formula 1 - S2026E0105 - Australian Grand Prix - Race.mkv"
+        episode_filename("Formula 1", 2026, 150, "Australian Grand Prix", "Race", ".MKV")
+        == "Formula 1 - S2026E0150 - Australian Grand Prix - Race.mkv"
     )
 
 
@@ -184,15 +184,15 @@ async def test_matcher_steps(calendar_2026, tmp_path):
 
     m = Matcher(lambda: calendar_2026, lambda s: session_window(s, cfg), probe=probe)
     # (a) episode in filename (Plex DVR naming)
-    r = await m.match(write_media(tmp_path / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts"))
+    r = await m.match(write_media(tmp_path / "Formula 1 - S2026E1750 - Singapore Grand Prix – Race.ts"))
     assert isinstance(r, Match) and r.session.id == "2026-17-RACE" and r.step == "episode"
     # (a) episode in container tags
-    tags["tagged.mkv"] = {"title": "Formula 1 - S2026E1704 - Singapore Grand Prix"}
+    tags["tagged.mkv"] = {"title": "Formula 1 - S2026E1740 - Singapore Grand Prix"}
     r = await m.match(write_media(tmp_path / "tagged.mkv"))
     assert isinstance(r, Match) and r.session.id == "2026-17-QUALI"
     # supplementary episode slot keeps its number and descriptive title
-    r = await m.match(write_media(tmp_path / "Formula 1 - S2026E1711 - Singapore Grand Prix – Pre-Race Build-Up.ts"))
-    assert r.session_type == SessionType.SUPP and r.episode_no == 1711 and r.title == "Pre-Race Build-Up"
+    r = await m.match(write_media(tmp_path / "Formula 1 - S2026E1745 - Singapore Grand Prix – Pre-Race Build-Up.ts"))
+    assert r.session_type == SessionType.SUPP and r.episode_no == 1745 and r.title == "Pre-Race Build-Up"
     # (b) filename parsing with fuzzy circuit/locality
     r = await m.match(write_media(tmp_path / "F1.2026.Silverstone.Qualifying.1080p.mkv"))
     assert isinstance(r, Match) and r.session.id == "2026-12-QUALI" and r.step == "filename"
@@ -220,7 +220,7 @@ async def test_matcher_steps(calendar_2026, tmp_path):
 async def test_replay_filing_acceptance(env):
     app = await env()
     tmp, pms = env.tmp, env.pms
-    dvr_file = write_media(tmp / "dvr" / "Formula 1" / "Season 2026" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts")
+    dvr_file = write_media(tmp / "dvr" / "Formula 1" / "Season 2026" / "Formula 1 - S2026E1750 - Singapore Grand Prix – Race.ts")
     name_file = write_media(tmp / "inbox" / "F1.2026.Silverstone.Qualifying.1080p.mkv")
     supp_file = write_media(tmp / "inbox" / "F1 2026 British Grand Prix Pre-Race Build-Up.mkv")
     unmatched = write_media(tmp / "inbox" / "holiday video.mp4")
@@ -229,7 +229,7 @@ async def test_replay_filing_acceptance(env):
     results = {p.name: await app.replays.process_file(p) for p in (dvr_file, name_file, supp_file, unmatched)}
     assert results[dvr_file.name]["outcome"] == "filed" and results[dvr_file.name]["step"] == "episode"
     assert results[name_file.name]["outcome"] == "filed" and results[name_file.name]["step"] == "filename"
-    assert results[supp_file.name]["episode_no"] == 1211
+    assert results[supp_file.name]["episode_no"] == 1290  # no session to sit next to: after the round
     assert results[unmatched.name]["outcome"] == "needs_review"
     assert (tmp / "inbox" / "needs-review" / "holiday video.mp4").exists()
     assert app.state.one("SELECT * FROM review_items")["reason"] in ("no match", "no unique match")
@@ -248,7 +248,7 @@ async def test_replay_filing_acceptance(env):
     scans = [c["params"]["path"] for c in pms.calls if c["path"].endswith("/refresh")]
     assert scans == [str(lib / "Formula 1" / "Season 2026")] * 3
     assert all(c["token"] == TOKEN for c in pms.calls)
-    race = next(e for e in pms.episodes.values() if e.index == 1705)
+    race = next(e for e in pms.episodes.values() if e.index == 1750)
     assert race.title == "Singapore Grand Prix – Race"
     assert race.summary == "Round 17 · Marina Bay Street Circuit, Singapore · Sunday 11 October 2026"
     assert {"title", "summary", "originallyAvailableAt"} <= race.locked
@@ -260,12 +260,12 @@ async def test_replay_filing_acceptance(env):
 async def test_conflict_goes_to_review(env):
     app = await env()
     tmp = env.tmp
-    a = write_media(tmp / "inbox" / "a" / "Formula 1 - S2026E1701 - Singapore Grand Prix - Practice 1.ts")
-    b = write_media(tmp / "inbox" / "b" / "Formula 1 - S2026E1701 - Singapore Grand Prix - Practice 1.ts")
+    a = write_media(tmp / "inbox" / "a" / "Formula 1 - S2026E1710 - Singapore Grand Prix - Practice 1.ts")
+    b = write_media(tmp / "inbox" / "b" / "Formula 1 - S2026E1710 - Singapore Grand Prix - Practice 1.ts")
     assert (await app.replays.process_file(a))["outcome"] == "filed"
     r = await app.replays.process_file(b)
     assert r["outcome"] == "needs_review" and r["reason"] == "conflict"
-    target = tmp / "library" / "Formula 1" / "Season 2026" / "Formula 1 - S2026E1701 - Singapore Grand Prix - Practice 1.ts"
+    target = tmp / "library" / "Formula 1" / "Season 2026" / "Formula 1 - S2026E1710 - Singapore Grand Prix - Practice 1.ts"
     assert target.read_bytes() != Path(r["path"]).read_bytes()  # never overwritten
 
 
@@ -273,9 +273,9 @@ async def test_same_content_already_filed_move_deletes_source(env):
     app = await env()
     tmp = env.tmp
     data = os.urandom(2048)
-    a = write_media(tmp / "inbox" / "a" / "Formula 1 - S2026E1702 - x.ts", content=data)
+    a = write_media(tmp / "inbox" / "a" / "Formula 1 - S2026E1720 - x.ts", content=data)
     assert (await app.replays.process_file(a))["outcome"] == "filed"
-    b = write_media(tmp / "inbox" / "b" / "Formula 1 - S2026E1702 - x.ts", content=data)
+    b = write_media(tmp / "inbox" / "b" / "Formula 1 - S2026E1720 - x.ts", content=data)
     assert (await app.replays.process_file(b))["outcome"] == "already_filed"
     assert not b.exists()
 
@@ -283,7 +283,7 @@ async def test_same_content_already_filed_move_deletes_source(env):
 async def test_hardlink_mode_and_extras(env):
     app = await env(replays={"file_mode": "hardlink", "supplementary_mode": "extras"})
     tmp = env.tmp
-    src = write_media(tmp / "dvr" / "Formula 1 - S2026E1703 - Singapore Grand Prix - Practice 3.ts")
+    src = write_media(tmp / "dvr" / "Formula 1 - S2026E1730 - Singapore Grand Prix - Practice 3.ts")
     r = await app.replays.process_file(src)
     assert r["outcome"] == "filed" and src.exists()
     assert os.stat(src).st_ino == os.stat(r["target"]).st_ino
@@ -303,7 +303,7 @@ async def test_manual_assignment_is_saved_by_hash(env):
     r = await app.replays.process_file(p)
     assert r["outcome"] == "needs_review"
     r2 = await app.replays.assign(r["path"], "2026-17-FP2")
-    assert r2["outcome"] == "filed" and "S2026E1702" in r2["target"]
+    assert r2["outcome"] == "filed" and "S2026E1720" in r2["target"]
     # same content dropped again later, under a different name → saved assignment wins
     Path(r2["target"]).unlink()
     app.state.execute("DELETE FROM library_items")
@@ -316,10 +316,10 @@ async def test_manual_assignment_is_saved_by_hash(env):
 async def test_watcher_settle_and_min_size(env):
     app = await env(replays={"settle_time": "30s"})
     tmp = env.tmp
-    big = write_media(tmp / "inbox" / "Formula 1 - S2026E1701 - x.ts", size=6 * 1024 * 1024)
-    write_media(tmp / "inbox" / "Formula 1 - S2026E1702 - small.ts", size=1024)
-    write_media(tmp / "dvr" / ".grab" / "Formula 1 - S2026E1703 - x.ts", size=6 * 1024 * 1024)
-    write_media(tmp / "inbox" / "Formula 1 - S2026E1704 - x.ts.part", size=6 * 1024 * 1024)
+    big = write_media(tmp / "inbox" / "Formula 1 - S2026E1710 - x.ts", size=6 * 1024 * 1024)
+    write_media(tmp / "inbox" / "Formula 1 - S2026E1720 - small.ts", size=1024)
+    write_media(tmp / "dvr" / ".grab" / "Formula 1 - S2026E1730 - x.ts", size=6 * 1024 * 1024)
+    write_media(tmp / "inbox" / "Formula 1 - S2026E1740 - x.ts.part", size=6 * 1024 * 1024)
     assert await app.replays.scan_once(now=1000) == []
     assert await app.replays.scan_once(now=1029) == []
     assert await app.replays.scan_once(now=1031) == [big]
@@ -336,8 +336,8 @@ async def test_spoiler_mode(env):
     app = await env()
     pms = env.pms
     tmp = env.tmp
-    race = write_media(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts")
-    quali = write_media(tmp / "dvr" / "Formula 1 - S2026E1704 - Singapore Grand Prix – Qualifying.ts")
+    race = write_media(tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix – Race.ts")
+    quali = write_media(tmp / "dvr" / "Formula 1 - S2026E1740 - Singapore Grand Prix – Qualifying.ts")
     await app.replays.process_file(race)
     await app.replays.process_file(quali)
 
@@ -348,7 +348,7 @@ async def test_spoiler_mode(env):
     assert await app.replays.spoiler_sync_once() == 0
     assert leaked() == []
 
-    race_ep = next(e for e in pms.episodes.values() if e.index == 1705)
+    race_ep = next(e for e in pms.episodes.values() if e.index == 1750)
     # Watched by the owner only → still hidden for the spoiler user.
     race_ep.view_count = 1
     pms.user_views[SPOILER_TOKEN] = {}
@@ -359,7 +359,7 @@ async def test_spoiler_mode(env):
     assert await app.replays.spoiler_sync_once() == 1
     assert "1. Alex Rivera (Northwind Racing)" in race_ep.summary
     assert race_ep.title == "Singapore Grand Prix – Race"  # never changes the title
-    quali_ep = next(e for e in pms.episodes.values() if e.index == 1704)
+    quali_ep = next(e for e in pms.episodes.values() if e.index == 1740)
     assert not any(n in quali_ep.summary for n in NAMES)
     # spoiler-user reads used the spoiler token
     assert any(c["token"] == SPOILER_TOKEN for c in pms.calls if c["method"] == "GET" and "/metadata/" in c["path"])
@@ -373,7 +373,7 @@ async def test_spoiler_sync_handles_items_gone_from_plex(env, caplog):
     pms = env.pms
     tmp = env.tmp
     pms.user_views[SPOILER_TOKEN] = {}
-    for n, t in [(1705, "Race"), (1704, "Qualifying")]:
+    for n, t in [(1750, "Race"), (1740, "Qualifying")]:
         await app.replays.process_file(write_media(tmp / "dvr" / f"Formula 1 - S2026E{n} - Singapore Grand Prix – {t}.ts"))
     rows = {r["episode_no"]: r for r in app.state.query("SELECT * FROM library_items")}
     by_index = {e.index: e for e in pms.episodes.values()}
@@ -382,17 +382,17 @@ async def test_spoiler_sync_handles_items_gone_from_plex(env, caplog):
         return [c["path"] for c in pms.calls if c["method"] == "GET" and "/metadata/" in c["path"]]
 
     # Race: file deleted and the item removed from Plex → row dropped.
-    Path(rows[1705]["path"]).unlink()
-    del pms.episodes[by_index[1705].rating_key]
+    Path(rows[1750]["path"]).unlink()
+    del pms.episodes[by_index[1750].rating_key]
     # Qualifying: Plex re-added the same file under a new key → row follows it.
-    ep = pms.episodes.pop(by_index[1704].rating_key)
+    ep = pms.episodes.pop(by_index[1740].rating_key)
     ep.rating_key = "9999"
     pms.episodes["9999"] = ep
 
     assert await app.replays.spoiler_sync_once() == 0
     after = {r["episode_no"]: r for r in app.state.query("SELECT * FROM library_items")}
-    assert set(after) == {1704}
-    assert after[1704]["plex_rating_key"] == "9999" and after[1704]["spoiler_state"] == "hidden"
+    assert set(after) == {1740}
+    assert after[1740]["plex_rating_key"] == "9999" and after[1740]["spoiler_state"] == "hidden"
 
     seen = len(metadata_gets())
     assert await app.replays.spoiler_sync_once() == 0
@@ -410,8 +410,8 @@ async def test_spoiler_sync_handles_items_gone_from_plex(env, caplog):
 async def test_spoiler_disabled_writes_results(env):
     app = await env(spoiler={"enabled": False})
     tmp = env.tmp
-    await app.replays.process_file(write_media(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix - Race.ts"))
-    ep = next(e for e in env.pms.episodes.values() if e.index == 1705)
+    await app.replays.process_file(write_media(tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix - Race.ts"))
+    ep = next(e for e in env.pms.episodes.values() if e.index == 1750)
     assert "Alex Rivera" in ep.summary
 
 
@@ -435,7 +435,7 @@ async def test_directory_provider_downloads(env, tmp_path):
     await app.replays.run_downloads_once()
     job = app.state.one("SELECT * FROM replay_jobs")
     assert job["status"] == "done", job
-    out = env.tmp / "dvr" / "Formula 1 - S2026E1704 - Singapore Grand Prix - Qualifying.ts"
+    out = env.tmp / "dvr" / "Formula 1 - S2026E1740 - Singapore Grand Prix - Qualifying.ts"
     assert out.exists() and not list((env.tmp / "dvr" / ".dl").iterdir())
     r = await app.replays.process_file(out)
     assert r["outcome"] == "filed" and r["step"] == "episode"
@@ -486,25 +486,25 @@ async def test_identical_content_for_different_session_goes_to_review(env, caplo
     app = await env()
     tmp = env.tmp
     data = os.urandom(4096)
-    race = write_media(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix - Race.ts", content=data)
+    race = write_media(tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix - Race.ts", content=data)
     filed = await app.replays.process_file(race)
     assert filed["outcome"] == "filed"
     quali = write_media(tmp / "inbox" / "F1 2026 Round 12 British Grand Prix Qualifying.ts", content=data)
     with caplog.at_level(logging.INFO, logger="pitlane"):
         r = await app.replays.process_file(quali)
     assert r["outcome"] == "needs_review" and r["reason"] == "duplicate"
-    assert r["episode_no"] == 1204
+    assert r["episode_no"] == 1240
     assert Path(r["path"]).exists() and Path(r["path"]).read_bytes() == data  # never deleted
     row = app.state.one("SELECT * FROM review_items")
     assert row["reason"] == "duplicate" and filed["target"] in row["candidates"]
     assert Path(filed["target"]).read_bytes() == data  # existing item untouched
     eps = [getattr(rec, "episode", None) for rec in caplog.records if getattr(rec, "file", None) == quali.name]
-    assert 1204 in eps and 1705 not in eps
+    assert 1240 in eps and 1750 not in eps
 
 
 # ------------------------------------------------------------------ DVR names without season (step 1)
 
-DVR_NAME = "Formula 1 - E1703 - Singapore Grand Prix – Sprint.ts"
+DVR_NAME = "Formula 1 - E1730 - Singapore Grand Prix – Sprint.ts"
 
 
 async def _matcher(calendar, tags=None):
@@ -523,7 +523,7 @@ async def test_dvr_name_without_season_parent_folder(calendar_2026, tmp_path):
     p = write_media(tmp_path / "Formula 1" / "Season 2026" / DVR_NAME)
     os.utime(p, (0, 0))
     r = await (await _matcher(calendar_2026)).match(p)
-    # Step 1 trusts the episode number: E1703 is round 17, slot 3 (FP3 on the
+    # Step 1 trusts the episode number: E1730 is round 17, slot 3 (FP3 on the
     # normal-weekend fixture calendar), regardless of the words after it.
     assert isinstance(r, Match) and r.step == "episode" and r.session.id == "2026-17-FP3"
 
@@ -547,9 +547,9 @@ async def test_dvr_name_without_season_falls_through(calendar_2026, tmp_path):
     os.utime(p, (0, 0))
     r = await (await _matcher(calendar_2026)).match(p)
     assert isinstance(r, NoMatch)
-    assert any("S1970E1703" in c for c in r.candidates)
+    assert any("S1970E1730" in c for c in r.candidates)
     # A conflicting "Season" folder that isn't a season name is ignored, not guessed from.
-    p2 = write_media(tmp_path / "Season two" / "Formula 1 - E1705 - Singapore Grand Prix – Race.ts")
+    p2 = write_media(tmp_path / "Season two" / "Formula 1 - E1750 - Singapore Grand Prix – Race.ts")
     ts = datetime(2026, 10, 11, 12, 30, tzinfo=UTC).timestamp()
     os.utime(p2, (ts, ts))
     r2 = await (await _matcher(calendar_2026)).match(p2)
@@ -558,10 +558,10 @@ async def test_dvr_name_without_season_falls_through(calendar_2026, tmp_path):
 
 async def test_dvr_seasonless_recording_filed_end_to_end(env):
     app = await env()
-    p = write_media(env.tmp / "dvr" / "Formula 1" / "Season 2026" / "Formula 1 - E1705 - Singapore Grand Prix – Race.ts")
+    p = write_media(env.tmp / "dvr" / "Formula 1" / "Season 2026" / "Formula 1 - E1750 - Singapore Grand Prix – Race.ts")
     r = await app.replays.process_file(p)
-    assert r["outcome"] == "filed" and r["step"] == "episode" and r["episode_no"] == 1705
-    assert r["target"].endswith("Formula 1 - S2026E1705 - Singapore Grand Prix - Race.ts")
+    assert r["outcome"] == "filed" and r["step"] == "episode" and r["episode_no"] == 1750
+    assert r["target"].endswith("Formula 1 - S2026E1750 - Singapore Grand Prix - Race.ts")
 
 
 # ------------------------------------------------------------------ SUPP duplicate decision
@@ -575,10 +575,10 @@ async def test_identical_supp_same_event_is_already_filed(env):
     data = os.urandom(4096)
     first = write_media(env.tmp / "inbox" / "F1 2026 British Grand Prix Pre-Race Build-Up.mkv", content=data)
     r1 = await app.replays.process_file(first)
-    assert r1["outcome"] == "filed" and r1["episode_no"] == 1211
+    assert r1["outcome"] == "filed" and r1["episode_no"] == 1290
     again = write_media(env.tmp / "inbox" / "again" / "2026 British Grand Prix Build Up show.mkv", content=data)
     r2 = await app.replays.process_file(again)
-    assert r2["outcome"] == "already_filed" and r2["target"] == r1["target"] and r2["episode_no"] == 1211
+    assert r2["outcome"] == "already_filed" and r2["target"] == r1["target"] and r2["episode_no"] == 1290
     assert not again.exists()  # move mode: identical to its own target → deleted
     assert len(list((env.tmp / "library").rglob("*.mkv"))) == 1
     assert app.state.one("SELECT COUNT(*) AS n FROM review_items")["n"] == 0
@@ -598,15 +598,15 @@ async def test_poster_discarded_then_retried(env, caplog):
     app.replays.poster_retry_delays = (0.05, 0.1, 0.2, 0.4)
     env.pms.discard_uploads = 2  # PMS still processing the new item: first two uploads dropped
     with caplog.at_level(logging.INFO, logger="pitlane"):
-        r = await app.replays.process_file(write_media(env.tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix - Race.ts"))
+        r = await app.replays.process_file(write_media(env.tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix - Race.ts"))
         assert r["outcome"] == "filed"
         assert app.replays.poster_tasks  # verification runs in the background, not in the pipeline
         await asyncio.gather(*app.replays.poster_tasks)
-    ep = next(e for e in env.pms.episodes.values() if e.index == 1705)
+    ep = next(e for e in env.pms.episodes.values() if e.index == 1750)
     assert len(ep.posters) == 3 and len(set(ep.posters)) == 1
     selected = [x for x in ep.poster_list if x["selected"]]
     assert len(selected) == 1 and selected[0]["selected"] is True
-    assert selected[0]["key"] == f"/library/metadata/{ep.rating_key}/file?url=upload%3A%2F%2Fposters%2Fseasons%2F2026%2Fepisodes%2F1705%2F3"
+    assert selected[0]["key"] == f"/library/metadata/{ep.rating_key}/file?url=upload%3A%2F%2Fposters%2Fseasons%2F2026%2Fepisodes%2F1750%2F3"
     assert any(rec.getMessage() == "poster verified" and rec.uploads == 3 for rec in caplog.records)
     gets = [c for c in env.pms.calls if c["method"] == "GET" and c["path"].endswith("/posters")]
     assert len(gets) == 3
@@ -619,9 +619,9 @@ async def test_poster_gives_up_with_warning(env, caplog):
     app.replays.poster_retry_delays = (0.01, 0.01, 0.01, 0.01)
     env.pms.discard_uploads = 100
     with caplog.at_level(logging.INFO, logger="pitlane"):
-        await app.replays.process_file(write_media(env.tmp / "dvr" / "Formula 1 - S2026E1704 - Singapore Grand Prix - Qualifying.ts"))
+        await app.replays.process_file(write_media(env.tmp / "dvr" / "Formula 1 - S2026E1740 - Singapore Grand Prix - Qualifying.ts"))
         await asyncio.gather(*app.replays.poster_tasks)
-    ep = next(e for e in env.pms.episodes.values() if e.index == 1704)
+    ep = next(e for e in env.pms.episodes.values() if e.index == 1740)
     assert len(ep.posters) == 5  # first upload + 4 retries (30/60/120/240 s in production)
     warn = [rec for rec in caplog.records if rec.getMessage() == "poster not kept by Plex; giving up"]
     assert len(warn) == 1 and warn[0].levelname == "WARNING"
@@ -653,9 +653,9 @@ async def test_poster_check_decodes_real_pms_keys(env, caplog):
     app = await env()
     app.replays.poster_retry_delays = (0.01, 0.01, 0.01, 0.01)
     with caplog.at_level(logging.INFO, logger="pitlane"):
-        await app.replays.process_file(write_media(env.tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix - Race.ts"))
+        await app.replays.process_file(write_media(env.tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix - Race.ts"))
         await asyncio.gather(*app.replays.poster_tasks)
-    ep = next(e for e in env.pms.episodes.values() if e.index == 1705)
+    ep = next(e for e in env.pms.episodes.values() if e.index == 1750)
     assert all("upload://" not in x["key"] and "url=" in x["key"] for x in ep.poster_list)  # encoded form
     assert len(ep.posters) == 1  # kept on the first upload → no retries
     msgs = [r.getMessage() for r in caplog.records]
@@ -769,17 +769,17 @@ async def test_continued_recording_is_appended_to_its_session(env):
     app = await env()
     tmp = env.tmp
     a, b = os.urandom(5000), os.urandom(3000)
-    quali = write_media(tmp / "dvr" / "Formula 1 - S2026E1704 - Singapore Grand Prix – Qualifying.ts", content=a)
+    quali = write_media(tmp / "dvr" / "Formula 1 - S2026E1740 - Singapore Grand Prix – Qualifying.ts", content=a)
     filed = await app.replays.process_file(quali)
     assert filed["outcome"] == "filed"
-    cont = write_media(tmp / "dvr" / "Formula 1 - S2026E1788 - Singapore Grand Prix – Qualifying (continued).ts", content=b)
+    cont = write_media(tmp / "dvr" / "Formula 1 - S2026E1778 - Singapore Grand Prix – Qualifying (continued).ts", content=b)
     r = await app.replays.process_file(cont)
     assert r["outcome"] == "appended" and r["target"] == filed["target"]
     assert Path(filed["target"]).read_bytes() == a + b and not cont.exists()
     app.replays.refresh_delay = 0
     await app.replays.flush_refreshes()
     assert len(env.pms.calls_to("PUT", "/analyze")) == 1
-    orphan = write_media(tmp / "dvr" / "Formula 1 - S2026E1782 - Singapore Grand Prix – Practice 3 (continued).ts")
+    orphan = write_media(tmp / "dvr" / "Formula 1 - S2026E1772 - Singapore Grand Prix – Practice 3 (continued).ts")
     r = await app.replays.process_file(orphan)
     assert r["outcome"] == "needs_review"
 
@@ -809,9 +809,9 @@ async def test_appended_episode_has_continuous_timestamps(env):
     the length of both pieces, not of the last one."""
     app = await env()
     tmp = env.tmp
-    quali = make_ts(tmp / "dvr" / "Formula 1 - S2026E1704 - Singapore Grand Prix – Qualifying.ts", 8)
+    quali = make_ts(tmp / "dvr" / "Formula 1 - S2026E1740 - Singapore Grand Prix – Qualifying.ts", 8)
     filed = await app.replays.process_file(quali)
-    cont = make_ts(tmp / "dvr" / "Formula 1 - S2026E1788 - Singapore Grand Prix – Qualifying (continued).ts", 6)
+    cont = make_ts(tmp / "dvr" / "Formula 1 - S2026E1778 - Singapore Grand Prix – Qualifying (continued).ts", 6)
     r = await app.replays.process_file(cont)
     assert r["outcome"] == "appended"
     target = Path(filed["target"])
@@ -829,19 +829,19 @@ async def test_split_recording_inside_the_slot_is_appended(env):
     tmp = env.tmp
     s = app.calendar.session("2026-17-RACE")
     start, end = session_window(s, app.cfg)
-    first = make_ts(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 8)
+    first = make_ts(tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix – Race.ts", 8)
     filed = await app.replays.process_file(first)
     assert filed["outcome"] == "filed"
     mid = start + (end - start) / 2
     app.state.execute("UPDATE library_items SET filed_at=? WHERE session_id=?", (mid.isoformat(), s.id))
-    rest = make_ts(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 6)
+    rest = make_ts(tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix – Race.ts", 6)
     os.utime(rest, (end.timestamp(), end.timestamp()))
     r = await app.replays.process_file(rest)
     assert r["outcome"] == "appended" and r["target"] == filed["target"]
     assert 13.5 < ts_duration(Path(filed["target"])) < 14.5 and not rest.exists()
 
     # The same episode recorded again a day later is a real conflict.
-    again = make_ts(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 4)
+    again = make_ts(tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix – Race.ts", 4)
     later = (end + timedelta(days=1)).timestamp()
     os.utime(again, (later, later))
     r = await app.replays.process_file(again)
@@ -859,12 +859,12 @@ async def test_pieces_filed_together_append_in_turn_and_refresh_once(env):
     tmp = env.tmp
     s = app.calendar.session("2026-17-RACE")
     start, end = session_window(s, app.cfg)
-    first = make_ts(tmp / "dvr" / "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts", 4)
+    first = make_ts(tmp / "dvr" / "Formula 1 - S2026E1750 - Singapore Grand Prix – Race.ts", 4)
     filed = await app.replays.process_file(first)
     app.state.execute("UPDATE library_items SET filed_at=? WHERE session_id=?", ((start + (end - start) / 2).isoformat(), s.id))
     pieces = []
     for n in (1, 2, 3):
-        p = make_ts(tmp / "dvr" / f"Formula 1 - S2026E1705 - Singapore Grand Prix – Race (copy {n}).ts", 3)
+        p = make_ts(tmp / "dvr" / f"Formula 1 - S2026E1750 - Singapore Grand Prix – Race (copy {n}).ts", 3)
         os.utime(p, (end.timestamp(), end.timestamp()))
         pieces.append(p)
     results = await asyncio.gather(*(app.replays.process_file(p) for p in pieces))
@@ -920,7 +920,7 @@ async def test_piece_in_other_codecs_becomes_a_part(env):
     tmp = env.tmp
     s = app.calendar.session("2026-17-RACE")
     start, end = session_window(s, app.cfg)
-    name = "Formula 1 - S2026E1705 - Singapore Grand Prix – Race.ts"
+    name = "Formula 1 - S2026E1750 - Singapore Grand Prix – Race.ts"
     first = make_ts_codec(tmp / "dvr" / name, 8, "libx264", "aac")
     filed = await app.replays.process_file(first)
     episode = Path(filed["target"])
